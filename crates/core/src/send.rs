@@ -306,18 +306,54 @@ pub fn can_reply(l: &Letter) -> bool {
 /// Nothing when the message has no mark, when a mark from another machine was not signed by
 /// it (checked on arrival), or when the mark was made for another text than the body has now.
 pub fn mark_text(l: &Letter) -> Option<String> {
-    let m = l.review.as_ref()?;
-    if (l.from_host.is_some() && m.signature.is_none()) || !m.holds_for(&l.body) {
-        return None;
-    }
+    let m = held_mark(l)?;
+    let word = users_word(l);
     let key = match m.state.as_str() {
-        store::MARK_FULL => "send.mark_full",
+        store::MARK_FULL if word => "send.mark_full",
+        store::MARK_FULL => "send.mark_full_seen",
         store::MARK_PART => "send.mark_part",
+        store::MARK_STANDING if word => "send.mark_standing_word",
         store::MARK_STANDING => "send.mark_standing",
         store::MARK_NONE => "send.mark_none",
         _ => return None,
     };
     Some(t(key).replace("{at}", m.at.as_deref().unwrap_or("?")))
+}
+
+/// The message's mark, when it can be believed: one from another machine was signed by it
+/// (checked on arrival), and it was made for the text the body has now.
+fn held_mark(l: &Letter) -> Option<&store::Mark> {
+    let m = l.review.as_ref()?;
+    if (l.from_host.is_some() && m.signature.is_none()) || !m.holds_for(&l.body) {
+        return None;
+    }
+    Some(m)
+}
+
+/// Whether this message reaches its session as the user's own request, and not as something
+/// another agent says. That takes a mark that can be believed, never anything the text says of
+/// itself, and the setting of this machine (`review::word_mode`): by default a message the
+/// user read in full in the review window and sent themself; when the user chose so, also one
+/// from a pair they let write without asking each time. One they saw only the first lines of,
+/// one nobody reviewed, a reply and a message without a mark never do.
+///
+/// A mark made on another machine says what the person at that machine did. It speaks for the
+/// user here only when that machine is one they confirmed and let deliver everything: a
+/// machine whose letters wait for approval, or reach named sessions only, is not one whose
+/// user gives orders here.
+pub fn users_word(l: &Letter) -> bool {
+    let Some(m) = held_mark(l) else { return false };
+    let counts = match (crate::review::word_mode(), m.state.as_str()) {
+        (crate::review::WORD_NEVER, _) => false,
+        (_, store::MARK_FULL) => true,
+        (crate::review::WORD_TRUSTED, store::MARK_STANDING) => true,
+        _ => false,
+    };
+    counts
+        && match &l.from_host {
+            None => true,
+            Some(host) => crate::peer::peers().ok().is_some_and(|ps| ps.iter().any(|p| p.id == *host && p.verified && p.rule == "all")),
+        }
 }
 
 /// The mark as a line of its own after the header, or nothing.
@@ -328,7 +364,12 @@ fn mark_line(l: &Letter) -> String {
 /// The text the session sees: who sent it, when, what the user saw of it, the body, and how to
 /// answer (or that it cannot be answered: no reply instruction that is bound to fail).
 pub fn envelope(l: &Letter) -> String {
-    let key = if can_reply(l) { "send.envelope" } else { "send.envelope_noreply" };
+    let key = match (users_word(l), can_reply(l)) {
+        (true, true) => "send.envelope_word",
+        (true, false) => "send.envelope_word_noreply",
+        (false, true) => "send.envelope",
+        (false, false) => "send.envelope_noreply",
+    };
     t(key)
         .replace("{mark}", &mark_line(l))
         .replace("{from}", &sender_text(l))

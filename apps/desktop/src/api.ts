@@ -174,6 +174,10 @@ export interface SetupStatus {
   /** When a session's message waits for the user's review: off, new (first time per pair), all. */
   review: 'off' | 'new' | 'all'
   review_trusted: number
+  /** What a message the user let through is worth to the session that gets it here: one they
+   *  read in full and sent (reviewed), also one from a pair they let write unasked (trusted),
+   *  or nothing (never). */
+  users_word?: 'reviewed' | 'trusted' | 'never'
   /** The Dispatch MCP server is registered in ~/.codex/config.toml. */
   codex_mcp?: boolean
   /** The Dispatch plugin is installed in Codex. */
@@ -426,6 +430,7 @@ export const api = {
   reviewOpen: () => invoke<void>('review_open'),
   reviewSettings: () => invoke<ReviewSettings>('review_settings'),
   setReview: (mode: 'off' | 'new' | 'all') => invoke<ReviewSettings>('set_review', { mode }),
+  setUsersWord: (mode: 'reviewed' | 'trusted' | 'never') => invoke<{ mode: string }>('set_users_word', { mode }),
   reviewForget: () => invoke<ReviewSettings>('review_forget'),
   waitList: () => invoke<{ mode: string; waiting: WaitItem[] }>('wait_list'),
   waitOpen: (id: string) => invoke<OpenResult>('wait_open', { id }),

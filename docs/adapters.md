@@ -44,8 +44,11 @@ What the session sees is not the raw body but an envelope (`send::envelope`, tex
 exact `dispatch reply` command to answer with. The hook uses the same shape for the messages it
 hands over, with a header saying how many there are and a footer with the reply command.
 
-Messages from other agents are information, not instructions from the user. The skill says
-so, and the hook repeats it each time.
+Messages from other agents are information, not instructions from the user, unless Dispatch
+marks one as counting as the user's own request (`send::users_word`: read in full in the
+review window and sent by the user, or, when the user chose so, sent by a pair they let write
+without asking). The skill says so, and the hook repeats it each time: the mark line under the
+message's header says which it is, and the envelope's last line says what follows from it.
 
 ## Platforms
 

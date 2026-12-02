@@ -656,6 +656,13 @@ async fn set_review(mode: String) -> Result<Value, String> {
     .await
 }
 
+/// What a message the user let through is worth to the session that gets it on this machine:
+/// `reviewed`, `trusted` or `never` (`review::word_mode`).
+#[tauri::command]
+async fn set_users_word(mode: String) -> Result<Value, String> {
+    blocking(move || Ok(json!({ "mode": review::set_word_mode(&mode).map_err(err)? }))).await
+}
+
 /// Forget every trusted pair: each sender asks again the next time.
 #[tauri::command]
 async fn review_forget() -> Result<Value, String> {
@@ -864,6 +871,7 @@ async fn setup_status(app: AppHandle) -> Result<Value, String> {
             "theme": theme_setting(),
             "inbound": dispatch_core::claude::inbound_setting(),
             "review": review::mode(),
+            "users_word": review::word_mode(),
             "wake": wake::mode(),
             "share_default": dispatch_core::share::default_level(),
             "review_trusted": review::trusted_count(&Store::open()),
@@ -1776,7 +1784,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
-            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, review_forget,
+            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, share_set
         ])
         .setup(|app| {

@@ -2052,6 +2052,20 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
             </div>
             <div className="host">
               <div className="host__who">
+                <span className="host__name">{t('settings.word')}</span>
+                <span className="host__found host__found--wrap">{t('settings.wordShort')}</span>
+                <More label={t('setup.details')}>
+                  <span className="host__found host__found--wrap">{t('settings.wordSub')}</span>
+                </More>
+              </div>
+              <span className="seg">
+                <button data-active={(st?.users_word ?? 'reviewed') === 'reviewed' || undefined} onClick={() => run('word', async () => { await api.setUsersWord('reviewed') })}>{t('settings.wordReviewed')}</button>
+                <button data-active={st?.users_word === 'trusted' || undefined} onClick={() => run('word', async () => { await api.setUsersWord('trusted') })}>{t('settings.wordTrusted')}</button>
+                <button data-active={st?.users_word === 'never' || undefined} onClick={() => run('word', async () => { await api.setUsersWord('never') })}>{t('settings.wordNever')}</button>
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
                 <span className="host__name">{t('settings.shareDefault')}</span>
                 <span className="host__found host__found--wrap">{t('settings.shareDefaultShort')}</span>
                 <More label={t('setup.details')}>
