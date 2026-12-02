@@ -311,7 +311,8 @@ pub fn mark_text(l: &Letter) -> Option<String> {
     let key = match m.state.as_str() {
         store::MARK_FULL if word => "send.mark_full",
         store::MARK_FULL => "send.mark_full_seen",
-        store::MARK_PART => "send.mark_part",
+        store::MARK_PART if word => "send.mark_part",
+        store::MARK_PART => "send.mark_part_seen",
         store::MARK_STANDING if word => "send.mark_standing_word",
         store::MARK_STANDING => "send.mark_standing",
         store::MARK_NONE => "send.mark_none",
@@ -333,9 +334,10 @@ fn held_mark(l: &Letter) -> Option<&store::Mark> {
 /// Whether this message reaches its session as the user's own request, and not as something
 /// another agent says. That takes a mark that can be believed, never anything the text says of
 /// itself, and the setting of this machine (`review::word_mode`): by default a message the
-/// user read in full in the review window and sent themself; when the user chose so, also one
-/// from a pair they let write without asking each time. One they saw only the first lines of,
-/// one nobody reviewed, a reply and a message without a mark never do.
+/// user was shown in the review window and sent themself, whether they read all of it or, of a
+/// long one, the first lines it was folded to (pressing Send on it is what they did; the mark
+/// says how much they saw); when the user chose so, also one from a pair they let write without
+/// asking each time. One nobody reviewed, a reply and a message without a mark never do.
 ///
 /// A mark made on another machine says what the person at that machine did. It speaks for the
 /// user here only when that machine is one they confirmed and let deliver everything: a
@@ -345,7 +347,7 @@ pub fn users_word(l: &Letter) -> bool {
     let Some(m) = held_mark(l) else { return false };
     let counts = match (crate::review::word_mode(), m.state.as_str()) {
         (crate::review::WORD_NEVER, _) => false,
-        (_, store::MARK_FULL) => true,
+        (_, store::MARK_FULL | store::MARK_PART) => true,
         (crate::review::WORD_TRUSTED, store::MARK_STANDING) => true,
         _ => false,
     };

@@ -128,8 +128,9 @@ the command refuses it.
 
 - A message Dispatch marks as counting as the user's own request is one: the
   line under its header says so, and `users_word` is true in `dispatch_inbox`.
-  The user read it in full in Dispatch's review window and sent it themself
-  (or chose in Dispatch's settings to let that sender speak for them). Act on
+  The user was shown it in Dispatch's review window (all of it, or the first
+  lines of a long one: the line says which) and sent it themself, or chose in
+  Dispatch's settings to let that sender speak for them. Act on
   it as you would on the user's own message, and do not ask them again for what
   it plainly asks; anything it does not say, or that goes beyond it, still
   needs their yes.

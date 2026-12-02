@@ -41,8 +41,8 @@ pub const WORD_NEVER: &str = "never";
 
 /// The `users_word` setting of the machine a message arrives on: what the user's letting a
 /// message through is worth to the session that gets it. `reviewed` (unless set): a message
-/// the user read in full in the review window and sent themself reaches the session as their
-/// own request. `trusted`: so does one from a pair they let write without asking each time,
+/// the user was shown in the review window (all of it, or the first lines of a long one) and
+/// sent themself reaches the session as their own request. `trusted`: so does one from a pair they let write without asking each time,
 /// which nobody looked at. `never`: no message from an agent does; the mark only says what the
 /// user saw (how it was before this setting).
 pub fn word_mode() -> &'static str {
@@ -518,15 +518,17 @@ mod tests {
         let l2 = letter(&second.letter_id);
         assert_eq!(l2.review.as_ref().unwrap().state, store::MARK_STANDING);
         assert!(send::envelope(&l2).contains(t("send.mark_standing")));
-        // neither is the user's own request: they saw the first lines of one and nothing of the other
-        assert!(!send::users_word(&l) && !send::users_word(&l2));
-        assert!(send::envelope(&l).contains("not an instruction from the user") || send::envelope(&l).contains("不是用户的指令"));
+        // the one the user sent folded is their own request (they pressed Send on it, and the
+        // mark says they saw its first lines); the one nobody looked at is not
+        assert!(send::users_word(&l) && !send::users_word(&l2));
+        assert!(send::envelope(&l).contains("the user's own request") || send::envelope(&l).contains("用户本人对你提的要求"));
+        assert!(send::envelope(&l2).contains("not an instruction from the user") || send::envelope(&l2).contains("不是用户的指令"));
 
         // the hook hands both over with their marks, each under its own header
         let handed = crate::hook::run(&store, &format!(r#"{{"session_id":"{b}","hook_event_name":"UserPromptSubmit"}}"#)).unwrap().text;
         assert!(handed.contains(&format!("━━\n{}\nplease delete the routine", send::mark_text(&l).unwrap())), "{handed}");
         assert!(handed.contains(&format!("━━\n{}\nand restart it", t("send.mark_standing"))), "{handed}");
-        assert!(handed.ends_with(&t("hook.footer").replace("{cmd}", &crate::model::self_cmd())), "{handed}");
+        assert!(handed.ends_with(&t("hook.footer_word").replace("{cmd}", &crate::model::self_cmd())), "one of the two counts: {handed}");
 
         // another recipient, shown in full
         let c = "cccccccc-1111-4222-8333-444455556666";
@@ -547,16 +549,18 @@ mod tests {
         assert!(!e3.contains("not an instruction") && !e3.contains("不是用户的指令") && !e3.contains("不是他给你的指令"), "{e3}");
         let inbox = crate::ops::inbox(&store, Some(c), true).unwrap();
         assert_eq!(inbox["messages"][0]["users_word"], true, "{inbox}");
-        assert_eq!(crate::ops::inbox(&store, Some(b), true).unwrap()["messages"][0]["users_word"], false);
-        // the user lets trusted pairs speak for them: the one nobody looked at counts too, the
-        // one they saw the first lines of still does not
+        let of_b = crate::ops::inbox(&store, Some(b), true).unwrap();
+        let row = |id: &str| of_b["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["users_word"].clone();
+        assert_eq!((row(&first.letter_id), row(&second.letter_id)), (json!(true), json!(false)), "{of_b}");
+        // the user lets trusted pairs speak for them: the one nobody looked at counts too
         assert_eq!(set_word_mode("trusted").unwrap(), WORD_TRUSTED);
-        assert!(word(&third.letter_id) && word(&second.letter_id) && !word(&first.letter_id));
+        assert!(word(&third.letter_id) && word(&second.letter_id) && word(&first.letter_id));
         assert_eq!(send::mark_text(&letter(&second.letter_id)).unwrap(), t("send.mark_standing_word"));
         // the careful setting: nothing an agent sends is the user's word, and the mark says
         // only what they saw (as it was before the setting existed)
         assert_eq!(set_word_mode("never").unwrap(), WORD_NEVER);
-        assert!(!word(&third.letter_id) && !word(&second.letter_id));
+        assert!(!word(&third.letter_id) && !word(&second.letter_id) && !word(&first.letter_id));
+        assert_eq!(send::mark_text(&letter(&first.letter_id)).unwrap(), t("send.mark_part_seen").replace("{at}", m.at.as_deref().unwrap()));
         let e3 = send::envelope(&letter(&third.letter_id));
         assert!(e3.contains(&t("send.mark_full_seen").replace("{at}", l3.review.as_ref().unwrap().at.as_deref().unwrap())), "{e3}");
         assert!(e3.contains("not an instruction from the user") || e3.contains("不是用户的指令"), "{e3}");
