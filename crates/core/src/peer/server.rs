@@ -189,7 +189,7 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                     if !peer.verified || peer.rule != "all" {
                         return Response::Error { message: "teams are kept only with a confirmed machine that may deliver everything".into() };
                     }
-                    match super::take_teams(book) {
+                    match super::take_teams(&peer.id, book) {
                         Ok(book) => Response::Teams { book },
                         Err(e) => Response::Error { message: format!("{e:#}") },
                     }

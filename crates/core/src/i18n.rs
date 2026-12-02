@@ -285,6 +285,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "ops.provisional_note" => ("这个会话还没有正式名字，先暂记为「{name}」；要长期用就让用户确认或起个名", "This session has no confirmed name yet; it is noted as \"{name}\" for now. Ask the user to confirm or name it if it will be addressed again"),
         "cli.contacts_none" => ("通讯录是空的。`dispatch contacts add <名字> [会话]` 给一个会话起名；不给会话就是当前这个。", "The address book is empty. `dispatch contacts add <name> [session]` names a session; without one, the calling session."),
         "cli.teams_none" => ("还没有团队。在 Dispatch App 里创建：同一个团队的成员互发消息会直接送达，不再逐条让你审核。", "No teams yet. Create one in the Dispatch app: members of a team message each other directly, without per-message review."),
+        "cli.teams_conflict" => ("! 这台电脑和 {machine} 在连不上的时候各自改过团队。在你选定保留哪一版之前，两台各自按自己的这一版生效；在 Dispatch App 的「团队」里选。", "! This machine and {machine} both changed teams while they could not reach each other. Until you pick which to keep, each goes on with its own; pick in Teams in the Dispatch app."),
         "cli.teams_away" => ("现在没有列出这个会话", "not currently listed"),
         "cli.teams_gone" => ("这台电脑上已经找不到", "no longer found on this machine"),
         "cli.teams_unpaired" => ("在一台未配对的电脑上", "on an unpaired machine"),

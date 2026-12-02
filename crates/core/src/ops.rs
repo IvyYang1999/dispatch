@@ -238,7 +238,15 @@ pub fn teams() -> Value {
         Some(h) => crate::peer::told(&h.id, &s.id).and_then(|t| t.repo),
     };
     let suggestions: Vec<Value> = crate::teams::suggestions(&book, &all, &filing, &repo, crate::model::now_ms()).iter().map(|s| json!({ "key": s.key, "name": s.name, "why": s.why, "members": s.members.iter().map(&member).collect::<Vec<_>>() })).collect();
-    json!({ "teams": teams, "suggestions": suggestions })
+    // another machine's teams changed apart from these: both, for the user to pick one
+    let conflicts: Vec<Value> = crate::teams::conflicts()
+        .iter()
+        .map(|c| {
+            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+            json!({ "peer": c.peer, "machine": peers.iter().find(|p| p.id == c.peer).map(|p| p.name.clone()).unwrap_or_else(|| c.peer.clone()), "at": c.at, "mine_updated": book.updated, "theirs_updated": c.theirs.updated, "theirs": theirs })
+        })
+        .collect();
+    json!({ "teams": teams, "suggestions": suggestions, "conflicts": conflicts })
 }
 
 /// Who is calling, as `dispatch_whoami` answers.

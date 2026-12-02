@@ -783,4 +783,19 @@ button.setup__head:hover { background: var(--row-hover); }
 .tpick__line { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .tpick__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; color: var(--text-strong); }
 .tpick__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+/* two machines changed teams apart: both versions side by side, what differs marked */
+.tconf { border-color: var(--working); }
+.tconf__head { display: flex; flex-direction: column; gap: 3px; padding: 11px 16px 9px; }
+.tconf__headline { font-weight: 600; color: var(--text-strong); }
+.tconf__sub { font-size: 12px; line-height: 1.5; color: var(--text); }
+.card.tconf > .tconf__sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.tconf__side { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px 16px 12px; }
+.tconf__side + .tconf__side { border-left: 1px solid var(--line); }
+.tconf__side > .btn { align-self: flex-start; margin-top: 6px; }
+.tconf__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--text-faint); text-transform: none; }
+.tconf__line { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--text-strong); }
+.tconf__line--none { color: var(--text-faint); }
+.tconf__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tconf__n { flex: none; font-size: 11.5px; color: var(--text-faint); }
+.tconf__note { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; background: var(--working-soft); color: var(--text-strong); }
 .tpick__none { padding: 14px 6px; font-size: 12px; color: var(--text-faint); }

@@ -16,9 +16,12 @@
 //! one would be granting itself the right to write unseen. Dispatch suggests teams
 //! (`suggestions`: sessions lately at work on the same thing) and never makes one.
 //!
-//! Stored in `teams.json` in the store folder. Paired machines keep one book between them:
-//! they compare `updated` and the newer book wins on both (`peer::sync_teams`). On the wire
-//! every machine goes by its id; on disk the machine the file is on is the empty id.
+//! Stored in `teams.json` in the store folder. Paired machines keep one book between them
+//! (`peer::sync_teams`, `meet`): a book made from the other machine's replaces it there. When
+//! both were changed since they last agreed (two machines changed teams while they could not
+//! reach each other), neither is replaced: each machine goes on with its own and the user picks
+//! the one to keep (`conflicts`, `resolve`). On the wire every machine goes by its id; on disk
+//! the machine the file is on is the empty id.
 
 use crate::model::{Harness, Session};
 use anyhow::{anyhow, Result};
@@ -53,9 +56,27 @@ pub struct Book {
     /// Suggestions the user turned down (`Suggestion::key`).
     #[serde(default)]
     pub dismissed: Vec<String>,
-    /// When the user last changed the book (ms since 1970): which copy is newer.
+    /// When the user last changed the book (ms since 1970): which version it is.
     #[serde(default)]
     pub updated: i64,
+    /// The versions (`updated`) this book was made from, oldest first: a book whose lineage
+    /// holds another's version was made from it, and replaces it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lineage: Vec<i64>,
+}
+
+/// How many earlier versions a book remembers: every change made on one machine while the
+/// other was away, for a long time. Past that, two books that did come one from the other are
+/// taken as changed apart, and the user is asked: the safe side to be wrong on.
+const LINEAGE_MAX: usize = 400;
+
+fn trimmed(mut v: Vec<i64>) -> Vec<i64> {
+    v.sort_unstable();
+    v.dedup();
+    if v.len() > LINEAGE_MAX {
+        v.drain(..v.len() - LINEAGE_MAX);
+    }
+    v
 }
 
 /// A team has at most this many members, and a name at most this long.
@@ -206,8 +227,13 @@ fn save_at(path: &std::path::Path, book: &Book) -> Result<()> {
 pub fn change<T>(f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
     let p = path();
     let mut book = load_at(&p);
+    let before = book.updated;
     let out = f(&mut book)?;
-    book.updated = crate::model::now_ms().max(book.updated + 1);
+    if before > 0 {
+        book.lineage.push(before);
+        book.lineage = trimmed(std::mem::take(&mut book.lineage));
+    }
+    book.updated = crate::model::now_ms().max(before + 1);
     save_at(&p, &book)?;
     Ok(out)
 }
@@ -228,7 +254,131 @@ fn rehosted(book: &Book, f: impl Fn(&str) -> String) -> Book {
         // one machine's folder (`Suggestion::key`)
         dismissed: book.dismissed.iter().map(|k| match k.strip_prefix("folder:") { Some(rest) => format!("folder:{}", rehost(rest)), None => k.clone() }).collect(),
         updated: book.updated,
+        lineage: book.lineage.clone(),
     }
+}
+
+/// What to do when this machine's book meets another machine's (both as this machine keeps
+/// them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Meet {
+    /// The same version, or this one was made from theirs: nothing changes here.
+    Keep,
+    /// Theirs was made from this one, or this machine never had one, or the two differ only
+    /// in the suggestions turned down: this book is what this machine keeps now.
+    Take(Book),
+    /// Both were changed since they last agreed, and their teams differ: the user picks one.
+    Apart,
+}
+
+/// Compare two books. Never loses a change the user made: one book replaces the other only
+/// when it was made from it.
+pub fn meet(mine: &Book, theirs: &Book) -> Meet {
+    if mine.updated == theirs.updated {
+        return Meet::Keep;
+    }
+    if mine.updated == 0 || theirs.lineage.contains(&mine.updated) {
+        return Meet::Take(theirs.clone());
+    }
+    if theirs.updated == 0 || mine.lineage.contains(&theirs.updated) {
+        return Meet::Keep;
+    }
+    if mine.teams == theirs.teams {
+        // one turned a suggestion down here, the other there: keep both refusals. Both
+        // machines make the same book of the two, so they agree after one meeting.
+        let mut dismissed = mine.dismissed.clone();
+        for k in &theirs.dismissed {
+            if !dismissed.contains(k) {
+                dismissed.push(k.clone());
+            }
+        }
+        dismissed.sort();
+        return Meet::Take(Book { teams: mine.teams.clone(), dismissed, updated: mine.updated.max(theirs.updated) + 1, lineage: joined(mine, theirs) });
+    }
+    Meet::Apart
+}
+
+/// Every version both books were made from, and both books' own.
+fn joined(a: &Book, b: &Book) -> Vec<i64> {
+    let mut v: Vec<i64> = a.lineage.iter().chain(&b.lineage).copied().collect();
+    v.extend([a.updated, b.updated].into_iter().filter(|u| *u > 0));
+    trimmed(v)
+}
+
+/// The book the user chose of two that were changed apart (`keep_theirs`: the other machine's),
+/// made from both: the other machine takes it when they next meet, whichever was chosen.
+pub fn settle(mine: &Book, theirs: &Book, keep_theirs: bool, now_ms: i64) -> Book {
+    let chosen = if keep_theirs { theirs } else { mine };
+    Book { teams: chosen.teams.clone(), dismissed: chosen.dismissed.clone(), updated: now_ms.max(mine.updated.max(theirs.updated) + 1), lineage: joined(mine, theirs) }
+}
+
+/// Another machine's book that was changed apart from this one's, kept until the user picks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Conflict {
+    /// The paired machine's id.
+    pub peer: String,
+    /// Its book, as this machine keeps books (this machine the empty id).
+    pub theirs: Book,
+    /// When this machine first found them apart (ms since 1970).
+    pub at: i64,
+}
+
+fn conflicts_path() -> PathBuf {
+    crate::store::Store::open().root().join("teams-conflicts.json")
+}
+
+/// The books other machines have that were changed apart from this one's.
+pub fn conflicts() -> Vec<Conflict> {
+    std::fs::read_to_string(conflicts_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_conflicts(list: &[Conflict]) -> Result<()> {
+    let p = conflicts_path();
+    if list.is_empty() {
+        let _ = std::fs::remove_file(&p);
+        return Ok(());
+    }
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(list)? + "\n")?;
+    Ok(())
+}
+
+/// This machine's book and `peer`'s book met: keep what follows from it. True when what the
+/// app shows changed (this machine's book, or a conflict that came or went).
+pub fn met(peer: &str, theirs: &Book) -> Result<bool> {
+    let mine = load();
+    let mut list = conflicts();
+    let before = list.clone();
+    let took = match meet(&mine, theirs) {
+        Meet::Keep => false,
+        Meet::Take(book) => {
+            adopt(&book)?;
+            true
+        }
+        Meet::Apart => {
+            let at = list.iter().find(|c| c.peer == peer).map(|c| c.at).unwrap_or_else(crate::model::now_ms);
+            list.retain(|c| c.peer != peer);
+            list.push(Conflict { peer: peer.to_string(), theirs: theirs.clone(), at });
+            save_conflicts(&list)?;
+            return Ok(list != before);
+        }
+    };
+    list.retain(|c| c.peer != peer);
+    if list != before {
+        save_conflicts(&list)?;
+    }
+    Ok(took || list != before)
+}
+
+/// The user picked which book to keep of the two this machine and `peer` changed apart.
+pub fn resolve(peer: &str, keep_theirs: bool) -> Result<()> {
+    let mut list = conflicts();
+    let c = list.iter().find(|c| c.peer == peer).cloned().ok_or_else(|| anyhow!("no conflict with that machine"))?;
+    adopt(&settle(&load(), &c.theirs, keep_theirs, crate::model::now_ms()))?;
+    list.retain(|c| c.peer != peer);
+    save_conflicts(&list)
 }
 
 /// The book as another machine reads it: every machine by its id, this one (`me`) included.
@@ -432,6 +582,95 @@ mod tests {
         assert!(there.together("air|a", "|b"), "the same two sessions, seen from the other machine");
         assert_eq!(there.dismissed, vec!["repo:abc".to_string(), "folder:air|/code/shop".to_string()]);
         assert_eq!(from_wire(&to_wire(&there, "mini"), "air"), here, "and back");
+    }
+
+    /// Two machines' books: one replaces the other only when it was made from it. Changed on
+    /// both while apart, neither is replaced until the user picks, and after that both agree.
+    #[test]
+    fn a_book_replaces_another_only_when_made_from_it() {
+        let book = |updated: i64, lineage: Vec<i64>, names: &[&str]| Book {
+            teams: names.iter().map(|n| Team { id: format!("t-{n}"), name: n.to_string(), created: 1, members: vec![member("|a"), member("m|b")] }).collect(),
+            dismissed: vec![],
+            updated,
+            lineage,
+        };
+        let base = book(100, vec![], &["Shop"]);
+        // the same version; and nothing here yet
+        assert_eq!(meet(&base, &base), Meet::Keep);
+        assert_eq!(meet(&Book::default(), &base), Meet::Take(base.clone()));
+        assert_eq!(meet(&base, &Book::default()), Meet::Keep);
+        // changed on one side only: the newer one wins on both, however its clock compares
+        let later = book(90, vec![50, 100], &["Shop", "Docs"]);
+        assert_eq!(meet(&base, &later), Meet::Take(later.clone()), "made from ours, even with a clock behind");
+        assert_eq!(meet(&later, &base), Meet::Keep);
+        // changed on both while apart: nobody's change is dropped
+        let here = book(200, vec![100], &["Shop", "Docs"]);
+        let there = book(210, vec![100], &["Shop", "Blog"]);
+        assert_eq!(meet(&here, &there), Meet::Apart);
+        assert_eq!(meet(&there, &here), Meet::Apart);
+        // the user keeps one: it is made from both, so the other machine takes it, and then they agree
+        for keep_theirs in [false, true] {
+            let kept = settle(&here, &there, keep_theirs, 150);
+            assert_eq!(kept.teams, if keep_theirs { there.teams.clone() } else { here.teams.clone() });
+            assert!(kept.updated > 210, "newer than both, whatever the clock says");
+            assert_eq!(meet(&there, &kept), Meet::Take(kept.clone()));
+            assert_eq!(meet(&here, &kept), Meet::Take(kept.clone()));
+            assert_eq!(meet(&kept, &there), Meet::Keep);
+        }
+        // apart, but only a suggestion turned down on each side: both refusals kept, no question,
+        // and both machines make the same book
+        let mut a = here.clone();
+        a.dismissed = vec!["repo:x".into()];
+        let mut b = here.clone();
+        b.updated = 220;
+        b.lineage = vec![100];
+        b.dismissed = vec!["repo:y".into()];
+        let (Meet::Take(ab), Meet::Take(ba)) = (meet(&a, &b), meet(&b, &a)) else { panic!("merged") };
+        assert_eq!(ab, ba);
+        assert_eq!(ab.dismissed, vec!["repo:x".to_string(), "repo:y".to_string()]);
+        assert_eq!(meet(&ab, &ba), Meet::Keep);
+    }
+
+    /// A change on this machine remembers the version it was made from; the book travels with
+    /// that memory, and the conflict waits on disk until the user picks.
+    #[test]
+    fn a_change_remembers_what_it_was_made_from_and_a_conflict_waits_for_the_user() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dispatch-teams-lineage-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        change(|b| b.create("Shop", vec![member("|a"), member("m|b")]).map(|_| ())).unwrap();
+        let first = load().updated;
+        assert!(load().lineage.is_empty(), "nothing before the first change");
+        change(|b| {
+            b.dismiss("repo:x");
+            Ok(())
+        })
+        .unwrap();
+        let second = load();
+        assert_eq!(second.lineage, vec![first]);
+        assert_eq!(to_wire(&second, "me").lineage, vec![first], "and it travels");
+        // the other machine changed its copy of the first version while apart
+        let theirs = Book { teams: vec![], dismissed: vec![], updated: second.updated + 5, lineage: vec![first] };
+        assert!(met("mini", &theirs).unwrap(), "a conflict is something to show");
+        assert_eq!(load(), second, "this machine goes on with its own");
+        assert_eq!(conflicts().len(), 1);
+        assert!(!met("mini", &theirs).unwrap(), "met again: nothing new");
+        assert_eq!(conflicts()[0].peer, "mini");
+        // the user keeps the other machine's
+        resolve("mini", true).unwrap();
+        assert!(conflicts().is_empty() && load().teams.is_empty());
+        assert!(matches!(meet(&theirs, &load()), Meet::Take(_)), "and the other machine will take it");
+        assert!(resolve("mini", true).is_err(), "nothing left to pick");
+        // a conflict is dropped when the books come together another way
+        change(|b| b.create("Docs", vec![member("|a"), member("m|c")]).map(|_| ())).unwrap();
+        let apart = Book { teams: vec![], dismissed: vec!["repo:z".into()], updated: load().updated + 9, lineage: vec![] };
+        met("mini", &apart).unwrap();
+        assert_eq!(conflicts().len(), 1);
+        let made_from_ours = Book { teams: vec![], dismissed: vec![], updated: load().updated + 20, lineage: vec![load().updated, apart.updated] };
+        assert!(met("mini", &made_from_ours).unwrap());
+        assert!(conflicts().is_empty());
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
