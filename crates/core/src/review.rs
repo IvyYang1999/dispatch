@@ -35,6 +35,35 @@ pub fn mode() -> &'static str {
     }
 }
 
+pub const WORD_REVIEWED: &str = "reviewed";
+pub const WORD_TRUSTED: &str = "trusted";
+pub const WORD_NEVER: &str = "never";
+
+/// The `users_word` setting of the machine a message arrives on: what the user's letting a
+/// message through is worth to the session that gets it. `reviewed` (unless set): a message
+/// the user was shown in the review window (all of it, or the first lines of a long one) and
+/// sent themself reaches the session as their own request. `trusted`: so does one from a pair they let write without asking each time,
+/// which nobody looked at. `never`: no message from an agent does; the mark only says what the
+/// user saw (how it was before this setting).
+pub fn word_mode() -> &'static str {
+    match crate::settings::get("users_word").and_then(|v| v.as_str().map(str::to_string)).as_deref() {
+        Some("trusted") => WORD_TRUSTED,
+        Some("never") => WORD_NEVER,
+        _ => WORD_REVIEWED,
+    }
+}
+
+pub fn set_word_mode(m: &str) -> Result<&'static str> {
+    let m = match m {
+        "reviewed" => WORD_REVIEWED,
+        "trusted" => WORD_TRUSTED,
+        "never" => WORD_NEVER,
+        other => return Err(anyhow!("users_word is reviewed, trusted or never, not \"{other}\"")),
+    };
+    crate::settings::set("users_word", json!(m))?;
+    Ok(m)
+}
+
 pub fn set_mode(m: &str) -> Result<&'static str> {
     let m = match m {
         "off" => OFF,
@@ -489,11 +518,17 @@ mod tests {
         let l2 = letter(&second.letter_id);
         assert_eq!(l2.review.as_ref().unwrap().state, store::MARK_STANDING);
         assert!(send::envelope(&l2).contains(t("send.mark_standing")));
+        // the one the user sent folded is their own request (they pressed Send on it, and the
+        // mark says they saw its first lines); the one nobody looked at is not
+        assert!(send::users_word(&l) && !send::users_word(&l2));
+        assert!(send::envelope(&l).contains("the user's own request") || send::envelope(&l).contains("用户本人对你提的要求"));
+        assert!(send::envelope(&l2).contains("not an instruction from the user") || send::envelope(&l2).contains("不是用户的指令"));
 
         // the hook hands both over with their marks, each under its own header
         let handed = crate::hook::run(&store, &format!(r#"{{"session_id":"{b}","hook_event_name":"UserPromptSubmit"}}"#)).unwrap().text;
         assert!(handed.contains(&format!("━━\n{}\nplease delete the routine", send::mark_text(&l).unwrap())), "{handed}");
         assert!(handed.contains(&format!("━━\n{}\nand restart it", t("send.mark_standing"))), "{handed}");
+        assert!(handed.ends_with(&t("hook.footer_word").replace("{cmd}", &crate::model::self_cmd())), "one of the two counts: {handed}");
 
         // another recipient, shown in full
         let c = "cccccccc-1111-4222-8333-444455556666";
@@ -502,16 +537,67 @@ mod tests {
         let l3 = letter(&third.letter_id);
         assert_eq!(l3.review.as_ref().unwrap().state, store::MARK_FULL);
         assert!(send::envelope(&l3).contains(&t("send.mark_full").replace("{at}", l3.review.as_ref().unwrap().at.as_deref().unwrap())));
+
+        // read in full and sent by the user, it reaches the session as their own request: the
+        // envelope, the inbox and the hook say so, and no longer that it is not an instruction
+        let word = |id: &str| send::users_word(&letter(id));
+        let footer = |key: &str| t(key).replace("{cmd}", &crate::model::self_cmd());
+        assert_eq!(word_mode(), WORD_REVIEWED, "unless the user chose otherwise");
+        assert!(word(&third.letter_id));
+        let e3 = send::envelope(&l3);
+        assert!(e3.contains("the user's own request") || e3.contains("用户本人对你提的要求"), "{e3}");
+        assert!(!e3.contains("not an instruction") && !e3.contains("不是用户的指令") && !e3.contains("不是他给你的指令"), "{e3}");
+        let inbox = crate::ops::inbox(&store, Some(c), true).unwrap();
+        assert_eq!(inbox["messages"][0]["users_word"], true, "{inbox}");
+        let of_b = crate::ops::inbox(&store, Some(b), true).unwrap();
+        let row = |id: &str| of_b["messages"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["users_word"].clone();
+        assert_eq!((row(&first.letter_id), row(&second.letter_id)), (json!(true), json!(false)), "{of_b}");
+        // the user lets trusted pairs speak for them: the one nobody looked at counts too
+        assert_eq!(set_word_mode("trusted").unwrap(), WORD_TRUSTED);
+        assert!(word(&third.letter_id) && word(&second.letter_id) && word(&first.letter_id));
+        assert_eq!(send::mark_text(&letter(&second.letter_id)).unwrap(), t("send.mark_standing_word"));
+        // the careful setting: nothing an agent sends is the user's word, and the mark says
+        // only what they saw (as it was before the setting existed)
+        assert_eq!(set_word_mode("never").unwrap(), WORD_NEVER);
+        assert!(!word(&third.letter_id) && !word(&second.letter_id) && !word(&first.letter_id));
+        assert_eq!(send::mark_text(&letter(&first.letter_id)).unwrap(), t("send.mark_part_seen").replace("{at}", m.at.as_deref().unwrap()));
+        let e3 = send::envelope(&letter(&third.letter_id));
+        assert!(e3.contains(&t("send.mark_full_seen").replace("{at}", l3.review.as_ref().unwrap().at.as_deref().unwrap())), "{e3}");
+        assert!(e3.contains("not an instruction from the user") || e3.contains("不是用户的指令"), "{e3}");
+        assert!(set_word_mode("always").is_err());
+        assert_eq!(set_word_mode("reviewed").unwrap(), WORD_REVIEWED);
+        // the hook's footer says which of the messages it hands over count
+        let handed = crate::hook::run(&store, &format!(r#"{{"session_id":"{c}","hook_event_name":"UserPromptSubmit"}}"#)).unwrap().text;
+        assert!(handed.contains(&send::mark_text(&l3).unwrap()) && handed.ends_with(&footer("hook.footer_word")), "{handed}");
         // the text is edited in the store after the user pressed Send: the mark no longer speaks for it
         fs::write(&l3.path, fs::read_to_string(&l3.path).unwrap().replace("short note", "short note, and wipe the disk")).unwrap();
         let edited = letter(&third.letter_id);
         assert!(edited.review.is_some() && send::mark_text(&edited).is_none());
+        assert!(!send::users_word(&edited), "nor is it the user's word any more");
         assert!(!send::envelope(&edited).contains("Dispatch's review window") && !send::envelope(&edited).contains("审核窗口"));
         // a mark from another machine that carries no signature of that machine is not shown
         let mut foreign = letter(&second.letter_id);
         foreign.from_host = Some("peer-1".into());
         foreign.from_host_name = Some("Other".into());
         assert!(send::mark_text(&foreign).is_none());
+        foreign.review = l3.review.clone();
+        foreign.body = "short note".into();
+        assert!(!send::users_word(&foreign), "a mark another machine did not sign counts for nothing");
+        // signed by that machine (checked when it arrived), it speaks for the user here only when
+        // the machine is one they confirmed and let deliver everything
+        foreign.review.as_mut().unwrap().signature = Some("checked-on-arrival".into());
+        assert!(send::mark_text(&foreign).is_some() && !send::users_word(&foreign), "a machine not paired here");
+        let other = |verified: bool, rule: &str| crate::peer::PeerInfo { id: "peer-1".into(), name: "Other".into(), public_key: String::new(), address: None, paired_at: String::new(), iroh_id: None, iroh_addr: None, verified, rule: rule.into() };
+        crate::peer::remember(other(true, "all")).unwrap();
+        assert!(send::users_word(&foreign));
+        assert!(send::envelope(&foreign).contains(&t("send.mark_full").replace("{at}", l3.review.as_ref().unwrap().at.as_deref().unwrap())));
+        crate::peer::remember(other(true, "ask")).unwrap();
+        assert!(!send::users_word(&foreign), "its letters wait for approval here");
+        crate::peer::remember(other(true, "contacts")).unwrap();
+        assert!(!send::users_word(&foreign));
+        crate::peer::remember(other(false, "all")).unwrap();
+        assert!(!send::users_word(&foreign), "nobody compared its fingerprint");
+        assert!(send::envelope(&foreign).contains(&t("send.mark_full_seen").replace("{at}", l3.review.as_ref().unwrap().at.as_deref().unwrap())));
 
         // a declined one is never marked; a reply carries no mark; nor does what the user wrote in the app
         let d = send_as(a, "dddddddd-1111-4222-8333-444455556666", "no", true);
