@@ -18,6 +18,7 @@
 mod snapshot;
 pub mod about;
 pub mod antigravity;
+pub mod channel;
 pub mod claude;
 pub mod codex;
 pub mod contacts;

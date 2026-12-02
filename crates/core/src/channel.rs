@@ -1,0 +1,274 @@
+//! Team channels: one post to every member of a team.
+//!
+//! A post is one dispatch with a copy for each member but the one who wrote it. The members it
+//! names (`mentions`) are woken by theirs, as by any message. The others get a quiet copy
+//! (`send::Request::quiet`): kept for them and handed over the next time they speak, put away
+//! unread after a week. A team can keep each other informed without every note costing every
+//! member a turn.
+//!
+//! A member of the team posts, or the user (in the app, or at a terminal). Copies between
+//! members go without the review window, as any message within a team does
+//! (`review::needed`). Each copy says it is a channel post and whether it names its reader
+//! (`send::channel_text`).
+//!
+//! What a machine shows of a channel is what it holds: the posts with a copy for a member here,
+//! and the ones written here.
+
+use crate::i18n::t;
+use crate::model::Session;
+use crate::store::{self, Channel, Store};
+use crate::teams::{Book, Member, Team};
+use anyhow::{anyhow, Result};
+use serde_json::{json, Value};
+
+/// How long a quiet copy waits to be read before it is put away.
+pub const QUIET_DAYS: i64 = 7;
+
+/// The longest post, in characters: a channel is for notes, not documents.
+pub const TEXT_MAX: usize = 4000;
+
+/// Who writes a post: a session (its id and name), or the user.
+#[derive(Debug, Clone)]
+pub struct Poster {
+    pub id: String,
+    pub name: String,
+}
+
+impl Poster {
+    fn person(&self) -> bool {
+        matches!(self.id.as_str(), "app" | "cli")
+    }
+
+    fn key(&self) -> Option<String> {
+        (!self.person()).then(|| crate::teams::member_key(None, &self.id))
+    }
+}
+
+/// The team a post is for: the one `query` names (its id, or its name, whole or in part), or,
+/// with no query, the only one the poster is in. A session only finds the teams it is in.
+pub fn pick<'a>(book: &'a Book, query: Option<&str>, me: Option<&str>) -> Result<&'a Team> {
+    let mine: Vec<&Team> = match me {
+        Some(k) => book.of(k),
+        None => book.teams.iter().collect(),
+    };
+    if mine.is_empty() {
+        return Err(anyhow!("{}", t(if me.is_some() { "channel.no_team" } else { "channel.no_teams" })));
+    }
+    let names = || mine.iter().map(|t| format!("「{}」", t.name)).collect::<Vec<_>>().join("、");
+    let q = query.map(str::trim).filter(|q| !q.is_empty());
+    let Some(q) = q else {
+        return match mine.as_slice() {
+            [one] => Ok(one),
+            _ => Err(anyhow!("{}", t("channel.which_team").replace("{teams}", &names()))),
+        };
+    };
+    let low = q.to_lowercase();
+    let exact: Vec<&Team> = mine.iter().copied().filter(|t| t.id == q || t.name.to_lowercase() == low).collect();
+    let found = if exact.is_empty() { mine.iter().copied().filter(|t| t.name.to_lowercase().contains(&low)).collect() } else { exact };
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] if me.is_some() && book.teams.iter().any(|t| t.id == q || t.name.to_lowercase() == low) => Err(anyhow!("{}", t("channel.not_member").replace("{team}", q))),
+        [] => Err(anyhow!("{}", t("channel.no_such_team").replace("{q}", q).replace("{teams}", &names()))),
+        _ => Err(anyhow!("{}", t("channel.which_team").replace("{teams}", &found.iter().map(|t| format!("「{}」", t.name)).collect::<Vec<_>>().join("、")))),
+    }
+}
+
+/// A member as the post knows it: its key, the name to show, and its session when this machine
+/// knows it now.
+#[derive(Debug)]
+struct Mate {
+    key: String,
+    name: String,
+    session: Option<Session>,
+    /// What else it answers to: its address-book name, its address.
+    aliases: Vec<String>,
+}
+
+fn mates(team: &Team, all: &[Session], view: &crate::about::View) -> Vec<Mate> {
+    team.members
+        .iter()
+        .map(|m: &Member| {
+            let session = crate::ops::member_session(&m.key, all);
+            let name = session.as_ref().map(|s| s.display_name()).unwrap_or_else(|| m.name.clone());
+            let mut aliases = vec![m.name.clone()];
+            if let Some(s) = &session {
+                aliases.push(crate::ops::sure_address(s, view));
+                aliases.push(s.address());
+                aliases.extend(s.name.clone());
+                aliases.extend(s.title.clone());
+            }
+            Mate { key: m.key.clone(), name, session, aliases }
+        })
+        .collect()
+}
+
+/// The member a mention means: by its key, its name or address, or the start of its session
+/// id. An error when nobody, or more than one, answers to it.
+fn mentioned<'a>(mates: &'a [Mate], q: &str) -> Result<&'a Mate> {
+    let q = q.trim().trim_start_matches('@').trim();
+    let low = q.to_lowercase();
+    if let Some(m) = mates.iter().find(|m| m.key == q) {
+        return Ok(m);
+    }
+    let by_name: Vec<&Mate> = mates.iter().filter(|m| m.name.to_lowercase() == low || m.aliases.iter().any(|a| a.to_lowercase() == low)).collect();
+    let found: Vec<&Mate> = if !by_name.is_empty() {
+        by_name
+    } else if q.len() >= 4 {
+        mates.iter().filter(|m| crate::teams::parts(&m.key).1.starts_with(&low)).collect()
+    } else {
+        vec![]
+    };
+    let names = || mates.iter().map(|m| format!("「{}」", m.name)).collect::<Vec<_>>().join("、");
+    match found.as_slice() {
+        [one] => Ok(one),
+        [] => Err(anyhow!("{}", t("channel.no_such_member").replace("{q}", q).replace("{members}", &names()))),
+        _ => Err(anyhow!("{}", t("channel.which_member").replace("{q}", q))),
+    }
+}
+
+/// Post `text` to a team's channel: a copy for every other member, the ones `mentions` names
+/// woken by theirs. Members this machine cannot reach now are left out, and the answer says so.
+pub fn post(store: &Store, team: Option<&str>, text: &str, mentions: &[String], from: &Poster) -> Result<Value> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(anyhow!("{}", t("channel.empty")));
+    }
+    if text.chars().count() > TEXT_MAX {
+        return Err(anyhow!("{}", t("channel.too_long").replace("{n}", &TEXT_MAX.to_string())));
+    }
+    if crate::send::is_person(&from.id) && !from.person() {
+        // `mcp`: a caller Dispatch could not tell. Only a member posts, or the user.
+        return Err(anyhow!("{}", t("channel.unknown_caller")));
+    }
+    let book = crate::teams::load();
+    let me = from.key();
+    let team = pick(&book, team, me.as_deref())?.clone();
+    let all = crate::discover::sessions();
+    let view = crate::about::View::load();
+    let mates = mates(&team, &all, &view);
+    let mut named: Vec<&Mate> = vec![];
+    for q in mentions.iter().filter(|q| !q.trim().is_empty()) {
+        let m = mentioned(&mates, q)?;
+        if Some(&m.key) != me.as_ref() && !named.iter().any(|x| x.key == m.key) {
+            named.push(m);
+        }
+    }
+    let channel = Channel { team: team.id.clone(), name: team.name.clone(), mentions: named.iter().map(|m| m.name.clone()).collect() };
+    let dispatch_id = crate::send::new_id();
+    let mut sent = vec![];
+    let mut left_out = vec![];
+    for m in mates.iter().filter(|m| Some(&m.key) != me.as_ref()) {
+        let Some(to) = &m.session else {
+            left_out.push(json!({ "name": m.name, "why": t("channel.unreachable") }));
+            continue;
+        };
+        let wake = named.iter().any(|x| x.key == m.key);
+        let rep = crate::send::send(
+            store,
+            crate::send::Request {
+                to: to.clone(),
+                from: from.id.clone(),
+                from_name: from.name.clone(),
+                text: text.to_string(),
+                urgency: store::URGENCY_NORMAL.into(),
+                dispatch_id: Some(dispatch_id.clone()),
+                wait: false,
+                allow_resume: false,
+                deadline: (!wake).then(|| chrono::Duration::days(QUIET_DAYS)),
+                review: true,
+                quiet: !wake,
+                channel: Some(channel.clone()),
+            },
+        )?;
+        sent.push(json!({ "name": m.name, "address": to.address(), "named": wake, "letter_id": rep.letter_id, "route": rep.route, "detail": rep.detail }));
+    }
+    if sent.is_empty() {
+        return Err(anyhow!("{}", t("channel.nobody").replace("{team}", &team.name)));
+    }
+    Ok(json!({
+        "dispatch_id": dispatch_id,
+        "team": { "id": team.id, "name": team.name },
+        "named": channel.mentions,
+        "sent": sent,
+        "left_out": left_out,
+        "note": t("channel.posted_note"),
+    }))
+}
+
+/// The latest `limit` posts in a team's channel that this machine holds, oldest first. Each is
+/// one dispatch: who wrote it and when, what it says, whom it names and who got it.
+pub fn posts(store: &Store, team: Option<&str>, limit: usize, me: Option<&str>) -> Result<Value> {
+    let book = crate::teams::load();
+    let team = pick(&book, team, me)?.clone();
+    let mut letters: Vec<store::Letter> = store.list(None, false)?.into_iter().filter(|l| l.status != store::REVIEW && l.channel.as_ref().is_some_and(|c| c.team == team.id)).collect();
+    letters.sort_by(|a, b| a.created.cmp(&b.created).then(a.path.cmp(&b.path)));
+    let mut order: Vec<String> = vec![];
+    let mut by: std::collections::HashMap<String, Vec<store::Letter>> = std::collections::HashMap::new();
+    for l in letters {
+        if !by.contains_key(&l.dispatch_id) {
+            order.push(l.dispatch_id.clone());
+        }
+        by.entry(l.dispatch_id.clone()).or_default().push(l);
+    }
+    let skip = order.len().saturating_sub(limit.max(1));
+    let list: Vec<Value> = order[skip..]
+        .iter()
+        .map(|d| {
+            let copies = &by[d];
+            let first = &copies[0];
+            let from = match &first.from_host_name {
+                Some(h) if !crate::send::is_person(&first.from) => format!("{h}/{}", first.from_name),
+                _ => first.from_name.clone(),
+            };
+            json!({
+                "dispatch_id": d,
+                "from": from,
+                "from_id": first.from,
+                "by_user": crate::send::is_person(&first.from),
+                "created": first.created,
+                "body": first.body,
+                "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
+                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "named": l.wake })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "team": { "id": team.id, "name": team.name }, "count": list.len(), "posts": list, "note": t("channel.posts_note") }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn team(name: &str, keys: &[&str]) -> Team {
+        Team { id: format!("t-{name}"), name: name.into(), members: keys.iter().map(|k| Member { key: k.to_string(), name: format!("m{k}") }).collect(), created: 1 }
+    }
+
+    #[test]
+    fn a_post_finds_its_team_by_name_or_alone_and_only_among_the_posters() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set(crate::i18n::Lang::En);
+        let book = Book { teams: vec![team("Shop", &["|a", "|b"]), team("Docs", &["|a", "|c"]), team("Ops", &["|c", "|d"])], ..Default::default() };
+        assert!(pick(&book, None, Some("|a")).is_err(), "two teams: say which");
+        assert_eq!(pick(&book, Some("shop"), Some("|a")).unwrap().id, "t-Shop", "by name, any case");
+        assert_eq!(pick(&book, Some("t-Docs"), Some("|a")).unwrap().name, "Docs", "by id");
+        assert_eq!(pick(&book, Some("Do"), Some("|a")).unwrap().name, "Docs", "by part of a name");
+        assert_eq!(pick(&book, None, Some("|b")).unwrap().name, "Shop", "one team: that one");
+        let e = pick(&book, Some("Ops"), Some("|a")).unwrap_err().to_string();
+        assert!(e.contains("not a member"), "a team it is not in: {e}");
+        assert!(pick(&book, None, Some("|z")).is_err(), "in no team");
+        assert_eq!(pick(&book, Some("Ops"), None).unwrap().name, "Ops", "the user may post to any team");
+    }
+
+    #[test]
+    fn a_mention_means_one_member_by_name_or_id() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set(crate::i18n::Lang::En);
+        let mk = |key: &str, name: &str| Mate { key: key.into(), name: name.into(), session: None, aliases: vec![format!("{name} alias")] };
+        let mates = vec![mk("|aaaa1111-0000", "Shop web"), mk("p1|bbbb2222-0000", "Shop API"), mk("|aaaa9999-0000", "Docs")];
+        assert_eq!(mentioned(&mates, "@shop web").unwrap().name, "Shop web");
+        assert_eq!(mentioned(&mates, "Shop API alias").unwrap().name, "Shop API");
+        assert_eq!(mentioned(&mates, "bbbb2222").unwrap().name, "Shop API", "the start of its session id");
+        assert!(mentioned(&mates, "aaaa").unwrap_err().to_string().contains("more than one"));
+        assert!(mentioned(&mates, "Shop").is_err(), "a name only in part is no mention");
+    }
+}

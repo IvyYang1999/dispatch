@@ -122,7 +122,7 @@ fn bare_caller(c: &Caller) -> Session {
 }
 
 /// What `whoami` tells a session the user put in a team.
-const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it.";
+const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. To tell the whole team something (a decision, a change others build on, a step finished), post it with dispatch_post: every member gets it, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted.";
 
 /// The teams the calling session shares with others (`teams`).
 struct Mates {
@@ -156,14 +156,14 @@ impl Mates {
 
 /// A team member as a session, when this machine knows it now: among the recent sessions here
 /// and on paired machines, else (one of this machine's) from its files.
-fn member_session(key: &str, all: &[Session]) -> Option<Session> {
+pub(crate) fn member_session(key: &str, all: &[Session]) -> Option<Session> {
     let (host, id) = crate::teams::parts(key);
     all.iter().find(|s| crate::teams::key_of(s) == key).cloned().or_else(|| if host.is_none() { discover::lookup_files(id) } else { None })
 }
 
 /// The surest way to write to a session: its address-book name when it has one, else its id,
 /// with its machine in front when it is elsewhere.
-fn sure_address(s: &Session, view: &crate::about::View) -> String {
+pub(crate) fn sure_address(s: &Session, view: &crate::about::View) -> String {
     let host_id = s.host.as_ref().map(|h| h.id.as_str());
     let handle = view.contacts().iter().find(|c| c.session_id.eq_ignore_ascii_case(&s.id) && c.host.as_ref().map(|h| h.id.as_str()) == host_id).map(|c| c.name.clone()).unwrap_or_else(|| s.id.clone());
     match &s.host {
@@ -580,7 +580,7 @@ pub fn send_many_opts(store: &Store, to: &[String], text: &str, urgency: &str, f
     let mut reports = vec![];
     for who in to {
         let (target, how) = send::resolve_how(who)?;
-        let rep = send::send(store, send::Request { to: target.clone(), from: from_id.clone(), from_name: from_name.clone(), text: text.to_string(), urgency: urgency.to_string(), dispatch_id: Some(dispatch_id.clone()), wait: true, allow_resume, deadline, review: true, quiet: false })?;
+        let rep = send::send(store, send::Request { to: target.clone(), from: from_id.clone(), from_name: from_name.clone(), text: text.to_string(), urgency: urgency.to_string(), dispatch_id: Some(dispatch_id.clone()), wait: true, allow_resume, deadline, review: true, quiet: false, channel: None })?;
         let named = remember_match(who, &target, how);
         reports.push(json!({ "to": { "id": target.id, "short_id": target.short_id, "name": target.display_name(), "host": target.host, "address": target.address() }, "letter_id": rep.letter_id, "route": rep.route, "detail": rep.detail, "path": rep.path, "named": named }));
     }
@@ -741,7 +741,7 @@ fn notify_among(store: &Store, letters: &[store::Letter], after_secs: i64) -> Re
             }
         };
         let text = t("notice.unanswered").replace("{to}", &c.to_name).replace("{id}", &short_id(&c.id));
-        let rep = send::send(store, send::Request { to: target.clone(), from: NOTICE_FROM.into(), from_name: "Dispatch".into(), text, urgency: store::urgency_stored("normal").to_string(), dispatch_id: Some(c.dispatch_id.clone()), wait: false, allow_resume: false, deadline: None, review: false, quiet: true })?;
+        let rep = send::send(store, send::Request { to: target.clone(), from: NOTICE_FROM.into(), from_name: "Dispatch".into(), text, urgency: store::urgency_stored("normal").to_string(), dispatch_id: Some(c.dispatch_id.clone()), wait: false, allow_resume: false, deadline: None, review: false, quiet: true, channel: None })?;
         store.append_run(&c.id, "notice", "sent", &rep.letter_id)?;
         out.push(json!({ "about": c.id, "to": target.id, "letter_id": rep.letter_id, "route": rep.route }));
     }
@@ -837,7 +837,7 @@ pub fn inbox(store: &Store, session: Option<&str>, all: bool) -> Result<Value> {
     let letters: Vec<store::Letter> = store.list(Some(&sid), !all)?.into_iter().filter(|l| l.status != store::REVIEW).collect();
     let rows: Vec<Value> = letters
         .iter()
-        .map(|l| json!({ "id": l.id, "short_id": short_id(&l.id), "dispatch_id": l.dispatch_id, "from": l.from, "from_name": l.from_name, "from_host_name": l.from_host_name, "status": l.status, "created": l.created, "urgency": l.urgency, "body": l.body, "path": l.path, "can_reply": send::can_reply(l), "review": mark_json(l), "users_word": send::users_word(l) }))
+        .map(|l| json!({ "id": l.id, "short_id": short_id(&l.id), "dispatch_id": l.dispatch_id, "from": l.from, "from_name": l.from_name, "from_host_name": l.from_host_name, "status": l.status, "created": l.created, "urgency": l.urgency, "body": l.body, "path": l.path, "can_reply": send::can_reply(l), "review": mark_json(l), "users_word": send::users_word(l), "channel": l.channel }))
         .collect();
     Ok(json!({ "session_id": sid, "unread_only": !all, "count": rows.len(), "messages": rows }))
 }
@@ -854,7 +854,7 @@ pub fn reply(store: &Store, id: &str, text: &str) -> Result<Value> {
         }
         None => send::reply_target(&orig.from)?,
     };
-    let rep = send::send(store, send::Request { to: target.clone(), from: orig.to.clone(), from_name: orig.to_name.clone(), text: text.to_string(), urgency: orig.urgency.clone(), dispatch_id: Some(orig.dispatch_id.clone()), wait: true, allow_resume: false, deadline: None, review: false, quiet: false })?;
+    let rep = send::send(store, send::Request { to: target.clone(), from: orig.to.clone(), from_name: orig.to_name.clone(), text: text.to_string(), urgency: orig.urgency.clone(), dispatch_id: Some(orig.dispatch_id.clone()), wait: true, allow_resume: false, deadline: None, review: false, quiet: false, channel: None })?;
     // a reply that could not go is no answer: the message stays as it was, and says so
     if rep.route == "failed" {
         store.append_run(&orig.id, "reply", "failed", &rep.letter_id)?;
@@ -1074,6 +1074,9 @@ fn copy_json(store: &Store, c: &store::Letter, with_runs: bool) -> Value {
     let mark = mark_json(c);
     if !mark.is_null() {
         v["mark"] = mark;
+    }
+    if let Some(ch) = &c.channel {
+        v["channel"] = json!(ch);
     }
     if with_runs {
         v["runs"] = json!(runs);
@@ -1324,6 +1327,11 @@ pub fn threads(store: &Store, limit: usize) -> Result<Value> {
     let mut order: Vec<String> = vec![];
     let mut threads: std::collections::HashMap<String, Thread> = std::collections::HashMap::new();
     for l in &letters {
+        // a channel post a member reads in passing is no exchange between the two: the team's
+        // channel shows it. One that names the member is, and a reply to it needs it here.
+        if l.channel.is_some() && !l.wake {
+            continue;
+        }
         let from_host = host_of(l.from_host.as_deref(), l.from_host_name.as_deref());
         let to_host = host_of(l.to_host.as_deref(), l.to_host_name.as_deref());
         let (fk, fv) = party_of(&l.from, &l.from_name, l.from_harness.as_deref(), from_host.as_ref().map(|(i, n)| (i.as_str(), n.as_str())), &index, &book);
@@ -1455,6 +1463,7 @@ mod tests {
             from_harness: None,
             signature: None,
             review: None,
+            channel: None,
             body: "hi".into(),
             path: String::new(),
         };
@@ -1490,6 +1499,7 @@ mod tests {
                 from_harness: Some("claude".into()),
                 signature: None,
                 review: None,
+                channel: None,
                 body: body.into(),
                 path: String::new(),
             };
@@ -1579,6 +1589,7 @@ mod tests {
                 from_harness: Some("claude".into()),
                 signature: None,
                 review: None,
+                channel: None,
                 body: "hello".into(),
                 path: String::new(),
             };
@@ -1823,6 +1834,7 @@ mod tests {
                 from_harness: Some("claude".into()),
                 signature: None,
                 review: None,
+                channel: None,
                 body: body.into(),
                 path: String::new(),
             };

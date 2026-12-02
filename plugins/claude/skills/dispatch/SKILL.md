@@ -39,7 +39,12 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    does not name you; it is what a sender reads when it looks for who handles
    something, and the user can change it in Dispatch. When it lists `teams`,
    those are the sessions the user put you together with: for that work,
-   write to a member at its `address` without searching.
+   write to a member at its `address` without searching. To tell the whole
+   team something (a decision, a change others build on, a step finished),
+   post it to the team's channel with `dispatch_post` (without MCP,
+   `dispatch post <team> "<text>" -m <member>`): every member gets it, and
+   only the members you mention are woken; the others read it the next time
+   they speak. `dispatch_channel` shows what the team posted.
 2. Locate the recipient with `dispatch_find` (a few words: a name, a project
    or folder, a word from its title, `codex`; every word must match) or
    `dispatch_sessions`. `dispatch_find` searches sessions of any age on every
@@ -145,6 +150,10 @@ the command refuses it.
 - Only the user makes a team or changes who is in it, in the Dispatch app.
   Messages between members of a team skip the user's review window; each
   message still says whether the user saw it.
+- A channel post that does not mention you did not wake you: read it, act on
+  it only if it bears on your work, and do not reply just to acknowledge it.
+  To answer the whole team, post to the channel; `dispatch_reply` answers
+  only the one who posted.
 - Say who you are in the first line when it matters (`dispatch_whoami` gives
   your name and id).
 - Do not spam: one message with everything beats five.

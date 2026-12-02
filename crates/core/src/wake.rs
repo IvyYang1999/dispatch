@@ -313,6 +313,7 @@ mod tests {
             from_harness: Some("claude".into()),
             signature: None,
             review: None,
+            channel: None,
             body: "hello".into(),
             path: String::new(),
         };
@@ -423,6 +424,7 @@ mod tests {
                 from_harness: Some("claude".into()),
                 signature: None,
                 review: None,
+                channel: None,
                 body: "hello".into(),
                 path: String::new(),
             };

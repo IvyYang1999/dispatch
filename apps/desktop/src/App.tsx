@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamConflict, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type ChannelPost, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamConflict, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'compose' | 'settings' | 'session'
@@ -2331,6 +2331,103 @@ function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; 
   )
 }
 
+/** A team's channel: what was posted to every member, oldest first, and a box to post as the
+ *  user. The members a post names are woken; the others read it the next time they speak. */
+function TeamChannel({ team }: { team: Team }) {
+  const lang = useLang()
+  const [posts, setPosts] = useState<ChannelPost[] | null>(null)
+  const [all, setAll] = useState(false)
+  const [text, setText] = useState('')
+  const [named, setNamed] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<string | null>(null)
+  const load = useCallback(() => {
+    api.teamChannel(team.id, 30).then((v) => setPosts(v.posts)).catch(() => setPosts([]))
+  }, [team.id])
+  useEffect(() => {
+    load()
+    const h = setInterval(load, 15000)
+    const un = listen('dispatch:changed', () => load())
+    return () => {
+      clearInterval(h)
+      un.then((f) => f())
+    }
+  }, [load])
+  const join = (names: string[]) => names.join(lang === 'zh' ? '、' : ', ')
+  const reachable = team.members.filter((m) => m.session)
+  const post = async () => {
+    const body = text.trim()
+    if (!body || busy) return
+    setBusy(true)
+    try {
+      const r = await api.teamPost(team.id, body, named)
+      setText('')
+      setNamed([])
+      setNote(r.left_out.length ? t('teams.channel.leftOut', { list: join(r.left_out.map((x) => x.name)) }) : null)
+      load()
+    } catch (e) {
+      setNote(String(e))
+    }
+    setBusy(false)
+  }
+  const SHOWN = 3
+  const shown = posts ? (all ? posts : posts.slice(-SHOWN)) : []
+  return (
+    <div className="tchan">
+      <div className="tchan__head">
+        <span className="tchan__title">{t('teams.channel')}</span>
+        <span className="tchan__hint">{t('teams.channel.hint')}</span>
+      </div>
+      {posts && posts.length > SHOWN && !all && (
+        <button className="tchan__older" onClick={() => setAll(true)}>{t('teams.channel.older', { n: posts.length - SHOWN })}</button>
+      )}
+      {posts && posts.length === 0 && <div className="tchan__empty">{t('teams.channel.empty')}</div>}
+      {shown.map((p) => (
+        <div key={p.dispatch_id} className="tpost">
+          <div className="tpost__meta">
+            <span className="tpost__from">{p.by_user ? t('teams.channel.you') : plain(p.from)}</span>
+            <span className="tpost__when">{when(p.created)}</span>
+            {p.named.map((n) => (
+              <span key={n} className="tpost__at">@{plain(n)}</span>
+            ))}
+          </div>
+          <Clamp text={p.body} />
+        </div>
+      ))}
+      <div className="tchan__compose">
+        <textarea
+          className="body tchan__input"
+          rows={2}
+          value={text}
+          placeholder={t('teams.channel.placeholder')}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault()
+              post()
+            }
+          }}
+        />
+        <div className="tchan__bar">
+          {reachable.length > 0 && <span className="tchan__label">{t('teams.channel.wake')}</span>}
+          <span className="tchan__chips">
+            {reachable.map((m) => {
+              const on = named.includes(m.key)
+              return (
+                <button key={m.key} className="tchan__chip" data-on={on || undefined} aria-pressed={on} onClick={() => setNamed(on ? named.filter((k) => k !== m.key) : [...named, m.key])}>
+                  @{plain(m.session?.name ?? m.name)}
+                </button>
+              )
+            })}
+          </span>
+          <button className="btn btn--primary btn--small" disabled={!text.trim() || busy} onClick={post}>{t('teams.channel.post')}</button>
+        </div>
+        <div className="tchan__foot">{note ?? (named.length ? t('teams.channel.willWake', { list: join(reachable.filter((m) => named.includes(m.key)).map((m) => plain(m.session?.name ?? m.name))) }) : t('teams.channel.noWake'))}</div>
+      </div>
+    </div>
+  )
+}
+
 /** A team the user made: its name (renamed in place), its members, and the three things to do with it. */
 function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act: (f: () => Promise<unknown>) => void; onAdd: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -2367,6 +2464,7 @@ function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act
         ))}
         {team.members.length === 1 && <div className="team__note">{t('teams.one_left')}</div>}
       </div>
+      {team.members.length > 1 && <TeamChannel team={team} />}
     </div>
   )
 }

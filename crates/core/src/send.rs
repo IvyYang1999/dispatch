@@ -42,6 +42,8 @@ pub struct Request {
     /// or a reason to open it. The session reads it the next time it speaks (the hook hands it
     /// over) or looks in its inbox. For what is worth knowing and not worth a turn.
     pub quiet: bool,
+    /// One member's copy of a post to a team's channel.
+    pub channel: Option<store::Channel>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,9 +360,23 @@ pub fn users_word(l: &Letter) -> bool {
         }
 }
 
-/// The mark as a line of its own after the header, or nothing.
-fn mark_line(l: &Letter) -> String {
-    mark_text(l).map(|m| format!("\n{m}")).unwrap_or_default()
+/// The mark as a line of its own after the header, then, for a channel post, a line that says
+/// so; or nothing.
+pub fn mark_line(l: &Letter) -> String {
+    let mut out = mark_text(l).map(|m| format!("\n{m}")).unwrap_or_default();
+    if let Some(line) = channel_text(l) {
+        out.push('\n');
+        out.push_str(&line);
+    }
+    out
+}
+
+/// What a member is told of a post to its team's channel: that everyone got it, whether it was
+/// named (and so woken) or reads it in passing, and how to answer everyone.
+pub fn channel_text(l: &Letter) -> Option<String> {
+    let c = l.channel.as_ref()?;
+    let key = if l.wake { "send.channel_named" } else { "send.channel_quiet" };
+    Some(t(key).replace("{team}", &c.name).replace("{cmd}", &crate::model::self_cmd()))
 }
 
 /// The text the session sees: who sent it, when, what the user saw of it, the body, and how to
@@ -640,6 +656,7 @@ pub fn send(store: &Store, req: Request) -> Result<Report> {
         // a new message that is not held says it was not shown; a held one is marked when the
         // user presses Send (`review::decide`); a reply carries no mark
         review: if req.review && !held { crate::review::skipped(store, &req.from, &req.to) } else { None },
+        channel: req.channel.clone(),
         created,
         body: req.text.clone(),
         path: String::new(),
@@ -732,7 +749,7 @@ mod tests {
         let s = Store::at(dir.clone());
         for harness in [Harness::Codex, Harness::Claude, Harness::Grok, Harness::Antigravity] {
             let to = bare_session(harness, &uuid::Uuid::new_v4().to_string(), Some("B".into()));
-            let rep = send(&s, Request { to: to.clone(), from: "dispatch".into(), from_name: "Dispatch".into(), text: "a note".into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review: false, quiet: true }).unwrap();
+            let rep = send(&s, Request { to: to.clone(), from: "dispatch".into(), from_name: "Dispatch".into(), text: "a note".into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review: false, quiet: true, channel: None }).unwrap();
             assert_eq!(rep.route, "stored", "{harness:?}");
             let mut l = s.find(&rep.letter_id).unwrap().unwrap();
             assert!(!l.wake && l.status == UNREAD);

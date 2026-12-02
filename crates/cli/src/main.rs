@@ -127,6 +127,27 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Post to a team's channel: every other member gets it; the ones named with --mention
+    /// are woken, the others read it the next time they speak
+    Post {
+        /// The team's name or id
+        team: String,
+        text: Vec<String>,
+        /// A member to wake (its name or address); repeat for more
+        #[arg(long, short = 'm')]
+        mention: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The latest posts in a team's channel that this machine holds
+    Channel {
+        /// The team's name or id (default: the only team)
+        team: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Say in one line what a session is for (the session this command runs in, unless
     /// --session names another), without putting it in the address book
     Describe {
@@ -354,6 +375,50 @@ fn run() -> Result<i32> {
                             _ => t("cli.teams_unpaired").to_string(),
                         };
                         println!("  {mark} {}  ({place})", m["name"].as_str().unwrap_or(""));
+                    }
+                }
+            }
+        }
+        Cmd::Post { team, text, mention, json } => {
+            let body = read_text(text)?;
+            // a session posts as itself; a person at a terminal as the user
+            let (id, name) = running_inside().unwrap_or_else(|| ("cli".into(), t("me").into()));
+            let v = dispatch_core::channel::post(&st, Some(&team), &body, &mention, &dispatch_core::channel::Poster { id, name })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let names = |key: &str, named: Option<bool>| v[key].as_array().map(|a| a.iter().filter(|x| named.is_none_or(|n| x["named"].as_bool() == Some(n))).filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                println!("{}", t("cli.posted").replace("{team}", v["team"]["name"].as_str().unwrap_or("")));
+                let woken = names("sent", Some(true));
+                if !woken.is_empty() {
+                    println!("  {}", t("cli.posted_woken").replace("{list}", &woken));
+                }
+                let quiet = names("sent", Some(false));
+                if !quiet.is_empty() {
+                    println!("  {}", t("cli.posted_quiet").replace("{list}", &quiet));
+                }
+                let left = names("left_out", None);
+                if !left.is_empty() {
+                    println!("  {}", t("cli.posted_left").replace("{list}", &left));
+                }
+            }
+        }
+        Cmd::Channel { team, limit, json } => {
+            let me = running_inside().map(|(id, _)| dispatch_core::teams::member_key(None, &id));
+            let v = dispatch_core::channel::posts(&st, team.as_deref(), limit, me.as_deref())?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let posts = v["posts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+                if posts.is_empty() {
+                    println!("{}", t("cli.channel_none").replace("{team}", v["team"]["name"].as_str().unwrap_or("")));
+                }
+                for p in posts {
+                    let named: Vec<&str> = p["named"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+                    let at = if named.is_empty() { String::new() } else { format!("  → {}", named.iter().map(|n| format!("@{n}")).collect::<Vec<_>>().join(" ")) };
+                    println!("{}  {}{at}", p["created"].as_str().unwrap_or(""), p["from"].as_str().unwrap_or(""));
+                    for line in p["body"].as_str().unwrap_or("").lines() {
+                        println!("  {line}");
                     }
                 }
             }
@@ -686,7 +751,7 @@ fn run() -> Result<i32> {
             let mut reports = vec![];
             for who in &to {
                 let (target, how) = send::resolve_how(who)?;
-                let rep = send::send(&st, send::Request { to: target.clone(), from: from_id.clone(), from_name: from_name.clone(), text: body.clone(), urgency: urgency.clone(), dispatch_id: Some(dispatch_id.clone()), wait: !no_wait, allow_resume, deadline, review: true, quiet: false })?;
+                let rep = send::send(&st, send::Request { to: target.clone(), from: from_id.clone(), from_name: from_name.clone(), text: body.clone(), urgency: urgency.clone(), dispatch_id: Some(dispatch_id.clone()), wait: !no_wait, allow_resume, deadline, review: true, quiet: false, channel: None })?;
                 if !json {
                     println!("→ {} ({}): {} [{}]", target.address(), target.short_id, rep.detail, model::short_id(&rep.letter_id));
                     if let Some(n) = dispatch_core::ops::remember_match(who, &target, how) {

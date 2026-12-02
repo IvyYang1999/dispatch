@@ -127,9 +127,24 @@ pub struct Letter {
     /// on replies, on what the user wrote in the app, and on messages from older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Mark>,
+    /// This copy is one member's of a post to a team's channel (`channel::post`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<Channel>,
     pub body: String,
     #[serde(default)]
     pub path: String,
+}
+
+/// A post to a team's channel. Every other member gets a copy; the members it names are woken
+/// by theirs, the others read it the next time they speak.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Channel {
+    /// The team's id, and its name when the post was made.
+    pub team: String,
+    pub name: String,
+    /// The members the post names, as they were called then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
 }
 
 /// The user saw the whole text in the review window and pressed Send.
@@ -428,6 +443,10 @@ pub fn render(l: &Letter) -> String {
     if let Some(m) = &l.review {
         extra.push_str(&format!("review: {}\n", m.line()));
     }
+    if let Some(c) = &l.channel {
+        // one line of JSON: a team's name may hold anything
+        extra.push_str(&format!("channel: {}\n", serde_json::to_string(c).unwrap_or_default()));
+    }
     format!(
         "---\nid: {}\ndispatch_id: {}\nfrom: {}\nfrom_name: {}\nto: {}\nto_name: {}\nurgency: {}\nwake: {}\nstatus: {}\ncreated: {}\n{}---\n{}\n",
         l.id,
@@ -469,6 +488,7 @@ pub fn parse(text: &str) -> Option<Letter> {
         from_harness: None,
         signature: None,
         review: None,
+        channel: None,
         body: body.trim_end().to_string(),
         path: String::new(),
     };
@@ -495,6 +515,7 @@ pub fn parse(text: &str) -> Option<Letter> {
             "from_harness" => l.from_harness = Some(v).filter(|s| !s.is_empty()),
             "signature" => l.signature = Some(v).filter(|s| !s.is_empty()),
             "review" => l.review = Mark::from_line(&v),
+            "channel" => l.channel = serde_json::from_str(&v).ok(),
             _ => {}
         }
     }
@@ -536,6 +557,7 @@ mod tests {
             from_harness: None,
             signature: None,
             review: None,
+            channel: None,
             body: "hello\nworld".into(),
             path: String::new(),
         };
@@ -582,6 +604,31 @@ mod tests {
         assert!(!Mark { state: MARK_FULL.into(), at: None, digest: None, signature: None }.holds_for(&l.body));
     }
 
+    /// A channel post's copy keeps its team and mentions through the file, whatever the team's
+    /// name holds; a copy without one has no line. The recipient is told it is a channel post,
+    /// and whether it names them.
+    #[test]
+    fn a_channel_post_round_trips_and_says_so_in_the_envelope() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::i18n::set(crate::i18n::Lang::En);
+        let mut l = parse("---\nid: a\ndispatch_id: d\nfrom: x\nto: y\nurgency: 普通\nstatus: 未读\ncreated: 2026-11-05 14:00\n---\nthe API moved to v2\n").unwrap();
+        assert!(l.channel.is_none() && !render(&l).contains("channel:"));
+        assert!(!crate::send::envelope(&l).contains("channel"), "{}", crate::send::envelope(&l));
+        let ch = Channel { team: "t-1".into(), name: "Shop: \"web\"\nand api".into(), mentions: vec!["Shop API".into()] };
+        l.channel = Some(ch.clone());
+        let text = render(&l);
+        assert_eq!(text.matches("\nchannel: ").count(), 1, "one line: {text}");
+        let back = parse(&text).unwrap();
+        assert_eq!(back.channel, Some(ch));
+        assert_eq!(back.body, "the API moved to v2");
+        let named = crate::send::envelope(&back);
+        assert!(named.contains("channel]") && named.contains("it names you"), "{named}");
+        let mut quiet = back.clone();
+        quiet.wake = false;
+        let env = crate::send::envelope(&quiet);
+        assert!(env.contains("does not name you") && env.contains("did not wake you"), "{env}");
+    }
+
     #[test]
     fn deadlines_default_by_urgency() {
         assert_eq!(deadline_text("2026-11-05 14:00", default_wait("紧急")), "2026-11-05 15:00");
@@ -619,6 +666,7 @@ mod tests {
             from_harness: None,
             signature: None,
             review: None,
+            channel: None,
             body: "hi".into(),
             path: String::new(),
         };
