@@ -183,6 +183,17 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                         Err(e) => Response::Error { message: format!("{e:#}") },
                     }
                 }
+                Request::Teams { book } => {
+                    // a team lets its members write without the user's look: the book is kept
+                    // only with a machine the user confirmed and lets deliver everything
+                    if !peer.verified || peer.rule != "all" {
+                        return Response::Error { message: "teams are kept only with a confirmed machine that may deliver everything".into() };
+                    }
+                    match super::take_teams(book) {
+                        Ok(book) => Response::Teams { book },
+                        Err(e) => Response::Error { message: format!("{e:#}") },
+                    }
+                }
                 Request::Hello | Request::Pair { .. } => Response::Error { message: "unexpected".into() },
             }
         }
@@ -200,16 +211,26 @@ fn readable(harness: crate::model::Harness, knows: &[String]) -> bool {
     }
 }
 
+/// A session's repository is told for this long after it last did anything.
+const REPO_FOR_MS: i64 = 30 * 24 * 3600 * 1000;
+
 fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::ClientStates) -> Response {
     let hook_on = hook::installed();
     let query = query.map(str::trim).filter(|q| !q.is_empty());
     let limit = if query.is_some() { SEARCH_MAX } else { usize::MAX };
     let view = crate::about::View::load();
+    let now = crate::model::now_ms();
     let sessions = discover::for_peer(query, clients).into_iter().filter(|(s, _)| readable(s.harness, knows)).take(limit)
         .map(|(s, why)| {
             // a session that shares only its name says nothing about itself to another machine either
-            let known = if crate::share::level(&s.id, None) == "none" { crate::about::Known::default() } else { view.of(&s) };
-            RemoteSession { reach: reach::decide_with(&s, hook_on, Some(clients)), about: known.about, roles: known.roles, session: s, reason: Some(why).filter(|w| *w == "asked").map(str::to_string) }
+            let shares = crate::share::level(&s.id, None) != "none";
+            let known = if shares { view.of(&s) } else { crate::about::Known::default() };
+            // which repository it works in, for a session lately at work: how two machines
+            // tell that folders with different names are the same work. Only what is already
+            // known: this answer does not wait on the disk
+            let lately = s.running || now - s.last_active <= REPO_FOR_MS;
+            let repo = if shares && lately { s.cwd.as_deref().and_then(crate::repo::known) } else { None };
+            RemoteSession { reach: reach::decide_with(&s, hook_on, Some(clients)), about: known.about, roles: known.roles, repo, session: s, reason: Some(why).filter(|w| *w == "asked").map(str::to_string) }
         }).collect();
     Response::Sessions { hook_installed: hook_on, sessions }
 }

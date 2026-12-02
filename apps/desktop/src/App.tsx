@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
-type Screen = 'feed' | 'agents' | 'compose' | 'settings' | 'session'
+type Screen = 'feed' | 'agents' | 'teams' | 'compose' | 'settings' | 'session'
 
 const kindText = (k: Kind) => t(`kind.${k}` as const)
 
@@ -93,6 +93,8 @@ export function Avatar({ name, look, appName, size = 24, harness, unknown }: { n
 const ICONS: Record<string, string> = {
   feed: '<path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/>',
   agents: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  // three people, the middle one in front: drawn here in the same hand, Lucide has no such group
+  teams: '<circle cx="12" cy="8" r="3"/><path d="M6.5 20v-1a5.5 5.5 0 0 1 11 0v1"/><circle cx="5" cy="9.5" r="2.2"/><path d="M2 18v-.5a3.5 3.5 0 0 1 3.5-3.5"/><circle cx="19" cy="9.5" r="2.2"/><path d="M22 18v-.5a3.5 3.5 0 0 0-3.5-3.5"/>',
   compose: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
   settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   open: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
@@ -2129,6 +2131,331 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
   )
 }
 
+// ---- Teams ----
+
+/** Someone picked for a team: a session listed now, or a member of a suggestion that may not be. */
+type Mate = { key: string; name: string; machine: string | null; session: Session | null }
+
+const mateOf = (s: Session): Mate => ({ key: memberKey(s), name: s.name, machine: s.host?.name ?? null, session: s })
+const liveliest = (a: Session, b: Session) => Number(b.running) - Number(a.running) || b.last_active - a.last_active
+
+/** Every word of the search somewhere in what the picker shows of a session. */
+function pickMatch(s: Session, q: string): boolean {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return true
+  const hay = [s.name, s.app_name, s.contact, s.group?.name, s.cwd, s.host?.name ?? t('side.local'), s.harness].filter(Boolean).join('\n').toLowerCase()
+  return words.every((w) => hay.includes(w))
+}
+
+/** A member as a small chip: picture, name, and the machine when it is not this one. */
+function MateChip({ m, onRemove }: { m: Mate; onRemove?: () => void }) {
+  const name = m.session?.name ?? m.name
+  return (
+    <span className="tchip" title={withHost(plain(name), m.machine)}>
+      <Avatar name={name} look={m.session?.avatar} appName={m.session?.app_name} size={16} />
+      <span className="tchip__name">{plain(name)}</span>
+      {m.machine && <span className="chip__host">{m.machine}</span>}
+      {onRemove && <button className="tchip__x" aria-label={plain(name)} onClick={onRemove}>×</button>}
+    </span>
+  )
+}
+
+/** Sessions to tick, with a search box; what is ticked sits above the list. */
+function MatePicker({ label, sessions, picked, skip, onPick, searchRef }: { label: string; sessions: Session[]; picked: Mate[]; skip?: Set<string>; onPick: (next: Mate[]) => void; searchRef?: React.Ref<HTMLInputElement> }) {
+  const [query, setQuery] = useState('')
+  const has = new Set(picked.map((p) => p.key))
+  const rows = sessions.filter((s) => !skip?.has(memberKey(s)) && pickMatch(s, query))
+  const toggle = (s: Session) => {
+    const k = memberKey(s)
+    onPick(has.has(k) ? picked.filter((p) => p.key !== k) : [...picked, mateOf(s)])
+  }
+  return (
+    <div className="field tpick">
+      <span className="field__label">{label}</span>
+      {picked.length > 0 && (
+        <div className="tpick__chips">
+          {picked.map((p) => <MateChip key={p.key} m={p} onRemove={() => onPick(picked.filter((x) => x.key !== p.key))} />)}
+        </div>
+      )}
+      <input ref={searchRef} className="input" placeholder={t('teams.create.search')} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <div className="tpick__list">
+        {rows.map((s) => {
+          const k = memberKey(s)
+          return (
+            <label key={k} className="tpick__row" data-on={has.has(k) || undefined} title={s.cwd ?? undefined}>
+              <input type="checkbox" checked={has.has(k)} onChange={() => toggle(s)} />
+              <Avatar name={s.name} look={s.avatar} appName={s.app_name} size={22} />
+              <span className="tpick__who">
+                <span className="tpick__line">
+                  <span className="tpick__name">{plain(s.name)}</span>
+                  <HarnessMark harness={s.harness} size={13} />
+                </span>
+                <span className="tpick__sub">{[s.host?.name ?? t('side.local'), s.group?.name || s.cwd_short].filter(Boolean).join(' · ')}</span>
+              </span>
+              <span className="presence" data-on={s.running || undefined} title={s.running ? t('presence.onTip') : presence(s)} />
+            </label>
+          )
+        })}
+        {rows.length === 0 && <div className="tpick__none">{t('teams.create.none')}</div>}
+      </div>
+    </div>
+  )
+}
+
+type TeamSheetFor = { kind: 'create'; name: string; members: Mate[] } | { kind: 'add'; team: Team }
+
+/** Make a team, or add to one. Either is a grant of trust, so the sheet says what it grants
+ *  right above the button that grants it. */
+function TeamSheet({ what, onClose }: { what: TeamSheetFor; onClose: () => void }) {
+  useLang()
+  const create = what.kind === 'create'
+  const [name, setName] = useState(what.kind === 'create' ? what.name : '')
+  const [picked, setPicked] = useState<Mate[]>(what.kind === 'create' ? what.members : [])
+  const [sessions, setSessions] = useState<Session[]>([])
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const search = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    api.sessions(false).then((r) => setSessions([...r.sessions].sort(liveliest))).catch((e) => setErr(String(e)))
+  }, [])
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [onClose])
+  const skip = useMemo(() => (what.kind === 'add' ? new Set(what.team.members.map((m) => m.key)) : undefined), [what])
+  const ready = create ? !!name.trim() && picked.length >= 2 : picked.length >= 1
+  const go = async () => {
+    if (!ready || busy) return
+    setBusy(true)
+    setErr(null)
+    try {
+      if (what.kind === 'create') await api.teamCreate(name.trim(), picked.map((p) => ({ key: p.key, name: p.name })))
+      else for (const p of picked) await api.teamAdd(what.team.id, { key: p.key, name: p.name })
+      onClose()
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  // Enter in the name makes the team only once it can be made; before that it goes on to the members
+  const onNameKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    if (ready) void go()
+    else search.current?.focus()
+  }
+  return (
+    <div className="sheet" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet__card sheet__card--team" role="dialog" aria-label={create ? t('teams.create.title') : t('teams.add')}>
+        <div className="sheet__head">
+          <div className="sheet__title">
+            <span>{create ? t('teams.create.title') : t('teams.add')}</span>
+            {what.kind === 'add' && <span className="sheet__sub">{what.team.name}</span>}
+          </div>
+        </div>
+        {create && (
+          <label className="field">
+            <span className="field__label">{t('teams.create.name')}</span>
+            <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={onNameKey} />
+          </label>
+        )}
+        <MatePicker label={create ? t('teams.create.pick') : t('teams.add.pick')} sessions={sessions} picked={picked} skip={skip} onPick={setPicked} searchRef={search} />
+        <div className="team__trust">{create ? t('teams.create.trust') : t('teams.add.trust')}</div>
+        {err && <div className="notice">{err}</div>}
+        <div className="sheet__foot">
+          <span className="bar__spacer" />
+          <button className="btn btn--ghost" onClick={onClose}>{t('action.cancel')}</button>
+          <button className="btn btn--primary" disabled={!ready || busy} onClick={go}>{create ? t('teams.create.go') : t('teams.add.go')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One member of a team. A session that is gone stays listed, faint, until the user removes it. */
+function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; onRemove: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+  const s = m.session
+  const name = s?.name ?? m.name
+  const off = m.state === 'gone' ? t('teams.state.gone') : m.state === 'away' ? t('teams.state.away', { machine: m.machine ?? '' }) : m.state === 'unpaired' ? t('teams.state.unpaired') : ''
+  return (
+    <div
+      className="tmember"
+      data-link={s ? true : undefined}
+      data-off={!s || undefined}
+      title={s?.cwd ?? undefined}
+      onClick={(e) => {
+        if (!s || (e.target as HTMLElement).closest('button')) return
+        onOpenPage(addressOf(s))
+      }}
+    >
+      <Avatar name={name} look={s?.avatar} appName={s?.app_name} />
+      <span className="tmember__who">
+        <span className="tmember__name">{plain(name)}</span>
+        {s && <HarnessMark harness={s.harness} size={14} />}
+        {m.machine && m.state !== 'away' && <span className="tmember__host">{m.machine}</span>}
+      </span>
+      {s ? (
+        <span className="line__presence" data-presence={s.running ? (s.status ?? 'idle') : 'offline'} title={s.running ? undefined : t('presence.offlineTip')}>
+          <span className="line__dot" />
+          {presence(s)}
+        </span>
+      ) : (
+        <span className="tmember__state" title={off}>{off}</span>
+      )}
+      <span className="tmember__acts">
+        {s && (
+          <button className="btn btn--ghost btn--small btn--with-icon" onClick={() => onCompose(addressOf(s))}>
+            <Icon name="write" size={13} />
+            {t('action.message')}
+          </button>
+        )}
+        <button className="btn btn--ghost btn--small" onClick={onRemove}>{t('teams.remove')}</button>
+      </span>
+    </div>
+  )
+}
+
+/** A team the user made: its name (renamed in place), its members, and the three things to do with it. */
+function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act: (f: () => Promise<unknown>) => void; onAdd: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  return (
+    <div className="card team">
+      <div className="team__head">
+        {renaming !== null ? (
+          <form className="team__rename" onSubmit={(e) => { e.preventDefault(); const n = renaming.trim(); setRenaming(null); if (n && n !== team.name) act(() => api.teamRename(team.id, n)) }}>
+            <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} onBlur={() => setRenaming(null)} onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)} />
+          </form>
+        ) : (
+          <span className="team__title">
+            <span className="team__name" title={team.name}>{team.name}</span>
+            <span className="team__count">{team.members.length === 1 ? t('teams.count1') : t('teams.count', { n: team.members.length })}</span>
+          </span>
+        )}
+        <span className="team__acts">
+          <button className="btn btn--small" onClick={onAdd}>{t('teams.add')}</button>
+          <button className="btn btn--ghost btn--small" onClick={() => { setDeleting(false); setRenaming(team.name) }}>{t('teams.rename')}</button>
+          <button className="btn btn--ghost btn--small btn--danger" onClick={() => setDeleting(true)}>{t('teams.delete')}</button>
+        </span>
+      </div>
+      {deleting && (
+        <div className="team__confirm">
+          <span className="team__confirmtext">{t('teams.delete.confirm', { name: team.name })}</span>
+          <button className="btn btn--ghost btn--small" onClick={() => setDeleting(false)}>{t('action.cancel')}</button>
+          <button className="btn btn--small btn--danger" onClick={() => act(() => api.teamDelete(team.id))}>{t('teams.delete.go')}</button>
+        </div>
+      )}
+      <div className="team__members">
+        {team.members.map((m) => (
+          <TeamMemberRow key={m.key} m={m} onRemove={() => act(() => api.teamRemove(team.id, m.key))} onCompose={onCompose} onOpenPage={onOpenPage} />
+        ))}
+        {team.members.length === 1 && <div className="team__note">{t('teams.one_left')}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** The teams the user made, and the ones Dispatch thinks would fit. Only the user makes or changes one. */
+function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+  const lang = useLang()
+  const [view, setView] = useState<TeamsView | null>(null)
+  const [mode, setMode] = useState<'off' | 'new' | 'all' | null>(null)
+  const [sheet, setSheet] = useState<TeamSheetFor | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const load = useCallback(() => {
+    api.teamsView().then(setView).catch((e) => setMsg(String(e)))
+    api.reviewSettings().then((r) => setMode(r.mode)).catch(() => {})
+  }, [])
+  useEffect(() => {
+    load()
+    const h = setInterval(load, 10000)
+    const un = listen('dispatch:changed', () => load())
+    return () => {
+      clearInterval(h)
+      un.then((f) => f())
+    }
+  }, [load, lang])
+  const act = async (f: () => Promise<unknown>) => {
+    try {
+      await f()
+      setMsg(null)
+    } catch (e) {
+      setMsg(String(e))
+    }
+    load()
+  }
+  const closeSheet = useCallback(() => {
+    setSheet(null)
+    load()
+  }, [load])
+  const fresh = () => setSheet({ kind: 'create', name: '', members: [] })
+  const teams = view?.teams ?? []
+  const sugs = view?.suggestions ?? []
+  // this machine counts as one of the machines, under null
+  const why = (sg: { why: 'machines' | 'project'; name: string; members: TeamMember[] }) =>
+    sg.why === 'machines' ? t('teams.why.machines', { n: new Set(sg.members.map((m) => m.machine)).size }) : t('teams.why.project', { name: sg.name })
+  return (
+    <>
+      <header className="bar bar--page" data-tauri-drag-region>
+        <span className="bar__title" data-tauri-drag-region>{t('teams.title')}</span>
+        <span className="bar__spacer" data-tauri-drag-region />
+        <button className="btn btn--primary btn--small" onClick={fresh}>{t('teams.new')}</button>
+      </header>
+      <div className="settings">
+        <div className="section-head">
+          <div className="section-head__sub">{t('teams.lead')}</div>
+          {mode === 'all' && <div className="teams__note">{t('teams.review_all', { mode: t('settings.reviewAll') })}</div>}
+          <div className="teams__note">{t('teams.sync')}</div>
+        </div>
+        {sugs.length > 0 && (
+          <>
+            <div className="section-head">
+              <div className="section-head__title">{t('teams.suggested')}</div>
+              <div className="section-head__sub">{t('teams.suggested.sub')}</div>
+            </div>
+            {sugs.map((sg) => (
+              <div key={sg.key} className="card team">
+                <div className="team__head team__head--top">
+                  <div className="team__main">
+                    <span className="team__name" title={sg.name}>{sg.name}</span>
+                    <span className="team__why">{why(sg)}</span>
+                    <div className="team__chips">
+                      {sg.members.map((m) => <MateChip key={m.key} m={m} />)}
+                    </div>
+                  </div>
+                  <span className="team__acts">
+                    <button className="btn btn--ghost btn--small" onClick={() => act(() => api.teamDismiss(sg.key))}>{t('teams.suggest.dismiss')}</button>
+                    <button className="btn btn--primary btn--small" onClick={() => setSheet({ kind: 'create', name: sg.name, members: sg.members })}>{t('teams.suggest.make')}</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+            {teams.length > 0 && (
+              <div className="section-head">
+                <div className="section-head__title">{t('teams.title')}</div>
+              </div>
+            )}
+          </>
+        )}
+        {view && teams.length === 0 && (
+          <div className="card teams__empty">
+            <span className="teams__emptytitle">{t('teams.empty.title')}</span>
+            <span className="teams__emptybody">{t('teams.empty.body')}</span>
+            <button className="btn btn--primary btn--small" onClick={fresh}>{t('teams.new')}</button>
+          </div>
+        )}
+        {teams.map((tm) => (
+          <TeamCard key={tm.id} team={tm} act={act} onAdd={() => setSheet({ kind: 'add', team: tm })} onCompose={onCompose} onOpenPage={onOpenPage} />
+        ))}
+        {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
+      </div>
+      {sheet && <TeamSheet what={sheet} onClose={closeSheet} />}
+    </>
+  )
+}
+
 // ---- Sidebar: sessions by project ----
 
 const WEEK_MS = 7 * 24 * 3600 * 1000
@@ -2428,7 +2755,7 @@ function WelcomeAgent({ harness, name, state, done, children }: { harness: strin
 
 /** The guide a new user sees once: what Dispatch is, the command line, each agent, a first
  *  message, and where the rest lives. Every step can be skipped; Settings opens it again. */
-function Welcome({ onDone, onSettings }: { onDone: () => void; onSettings: (tab: SettingsTab) => void }) {
+function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettings: (tab: SettingsTab) => void; onTeams: () => void }) {
   useLang()
   const [step, setStep] = useState<WelcomeStep>('hello')
   const [st, setSt] = useState<SetupStatus | null>(null)
@@ -2589,6 +2916,11 @@ function Welcome({ onDone, onSettings }: { onDone: () => void; onSettings: (tab:
                 {t('welcome.more.peersSub')}{' '}
                 <button className="welcome__link" onClick={() => onSettings('peers')}>{t('welcome.more.peersGo')}</button>
               </li>
+              <li>
+                <b>{t('welcome.teams.title')}</b>
+                {t('welcome.teams.body')}{' '}
+                <button className="welcome__link" onClick={onTeams}>{t('welcome.teams.go')}</button>
+              </li>
             </ul>
           </div>
         )}
@@ -2606,9 +2938,10 @@ function Welcome({ onDone, onSettings }: { onDone: () => void; onSettings: (tab:
 
 // ---- Shell ----
 
-const NAV: { key: Screen; label: 'nav.feed' | 'nav.agents' | 'nav.compose' | 'nav.settings'; icon: 'feed' | 'agents' | 'compose' | 'settings' }[] = [
+const NAV: { key: Screen; label: 'nav.feed' | 'nav.agents' | 'nav.teams' | 'nav.compose' | 'nav.settings'; icon: 'feed' | 'agents' | 'teams' | 'compose' | 'settings' }[] = [
   { key: 'feed', label: 'nav.feed', icon: 'feed' },
   { key: 'agents', label: 'nav.agents', icon: 'agents' },
+  { key: 'teams', label: 'nav.teams', icon: 'teams' },
 ]
 
 export function App() {
@@ -2717,11 +3050,12 @@ export function App() {
       <main className="panel">
         {screen === 'feed' && <Feed onCompose={compose} pick={pick} sessions={live} order={order} />}
         {screen === 'agents' && <Agents onCompose={compose} onOpenPage={openPage} />}
+        {screen === 'teams' && <Teams onCompose={compose} onOpenPage={openPage} />}
         {screen === 'session' && sessionId && <SessionPage id={sessionId} groups={groups} onFiled={tick} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
         {screen === 'compose' && <Compose presetTo={composeTo} onSent={() => setScreen('feed')} />}
         {screen === 'settings' && <Settings tab0={settingsTab} onWelcome={() => setWelcome(true)} />}
       </main>
-      {welcome && <Welcome onDone={closeWelcome} onSettings={(tab) => { closeWelcome(); setSettingsTab(tab); setScreen('settings') }} />}
+      {welcome && <Welcome onDone={closeWelcome} onSettings={(tab) => { closeWelcome(); setSettingsTab(tab); setScreen('settings') }} onTeams={() => { closeWelcome(); setScreen('teams') }} />}
     </div>
   )
 }

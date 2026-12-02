@@ -163,10 +163,17 @@ pub fn app_installed(store: &Store) -> bool {
     alive_file(store).exists()
 }
 
+/// The user let this sender write to this recipient without asking each time: for this pair
+/// (the review window's "don't ask again"), or by putting both in one team (`teams`).
+fn standing(store: &Store, from: &str, to: &Session) -> bool {
+    let host = to.host.as_ref().map(|h| h.id.as_str());
+    trusted(store, from, &to.id, host) || crate::teams::load().together(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
+}
+
 /// Whether a message from `from` to `to` waits for the user. Not when the user sent it from
 /// the app, not when it goes to a person (the feed), not when the app never ran here (no one
 /// could review it), not when review is off; under `new`, not when the user already let this
-/// sender write to this recipient.
+/// sender write to this recipient, or put the two in one team.
 pub fn needed(store: &Store, from: &str, to: &Session) -> bool {
     if from == "app" || to.harness == Harness::Human || send::is_person(&to.id) || !app_installed(store) {
         return false;
@@ -176,7 +183,7 @@ pub fn needed(store: &Store, from: &str, to: &Session) -> bool {
         ALL => true,
         // a sender Dispatch could not recognize is asked about every time: anyone can be "cli"
         // or give a name, so letting one through would let them all through
-        _ => !send::recognized_sender(from) || !trusted(store, from, &to.id, to.host.as_ref().map(|h| h.id.as_str())),
+        _ => !send::recognized_sender(from) || !standing(store, from, to),
     }
 }
 
@@ -187,7 +194,7 @@ pub fn skipped(store: &Store, from: &str, to: &Session) -> Option<store::Mark> {
     if from == "app" || to.harness == Harness::Human || send::is_person(&to.id) {
         return None;
     }
-    let standing = mode() == NEW && app_installed(store) && send::recognized_sender(from) && trusted(store, from, &to.id, to.host.as_ref().map(|h| h.id.as_str()));
+    let standing = mode() == NEW && app_installed(store) && send::recognized_sender(from) && standing(store, from, to);
     Some(store::Mark { state: if standing { store::MARK_STANDING } else { store::MARK_NONE }.into(), at: None, digest: None, signature: None })
 }
 
@@ -439,6 +446,44 @@ mod tests {
     /// What the window would hand back for this copy as it stands.
     fn seen(store: &Store, id: &str, whole: bool) -> Seen {
         Seen { digest: store::body_digest(&store.find(id).unwrap().unwrap().body), whole }
+    }
+
+    /// Members of one team write to each other without the window, in both directions and to
+    /// a teammate on another machine; a session outside the team is still asked about, and
+    /// "ask every time" still asks.
+    #[test]
+    fn teammates_write_without_the_window() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dispatch-review-team-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let store = Store::open();
+        touch_app(&store);
+        let a = "aaaaaaaa-1111-4222-8333-444455556666";
+        let b = "bbbbbbbb-1111-4222-8333-444455556666";
+        let c = "cccccccc-1111-4222-8333-444455556666";
+        let here = |id: &str| session(id, Harness::Claude, None);
+        let there = |id: &str| session(id, Harness::Codex, Some("mini"));
+        assert!(needed(&store, a, &here(b)) && needed(&store, a, &there(c)), "strangers are asked about");
+        let member = |key: String| crate::teams::Member { key, name: String::new() };
+        crate::teams::change(|book| book.create("Shop", vec![member(format!("|{a}")), member(format!("|{b}")), member(format!("mini|{c}"))])).unwrap();
+        assert!(!needed(&store, a, &here(b)) && !needed(&store, b, &here(a)), "both directions");
+        assert!(!needed(&store, a, &there(c)), "and a teammate on the other machine");
+        assert!(needed(&store, a, &here(c)), "the same id on this machine is not that teammate");
+        assert!(needed(&store, a, &here("dddddddd-1111-4222-8333-444455556666")), "nor is anyone outside the team");
+        assert!(needed(&store, "someone", &here(b)), "nor a sender Dispatch cannot recognize");
+        // it goes out saying nobody looked at it
+        assert_eq!(skipped(&store, a, &here(b)).unwrap().state, store::MARK_STANDING);
+        assert_eq!(skipped(&store, a, &here("dddddddd-1111-4222-8333-444455556666")).unwrap().state, store::MARK_NONE);
+        // "ask every time" means every time
+        crate::settings::set("review", json!("all")).unwrap();
+        assert!(needed(&store, a, &here(b)));
+        crate::settings::set("review", json!("new")).unwrap();
+        // out of the team: asked about again
+        let id = crate::teams::load().teams[0].id.clone();
+        crate::teams::change(|book| book.remove(&id, &format!("|{b}"))).unwrap();
+        assert!(needed(&store, a, &here(b)) && !needed(&store, a, &there(c)));
+        crate::store::set_thread_root(None);
+        let _ = fs::remove_dir_all(dir);
     }
 
     /// Issue #16: what the user did in the review window travels with the message. Shown in

@@ -1056,6 +1056,76 @@ async fn project_order(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
     r
 }
 
+/// The teams the user made, each member with its session, and the teams worth proposing.
+#[tauri::command]
+async fn teams_view() -> Result<Value, String> {
+    blocking(|| Ok(ops::teams())).await
+}
+
+/// Make a team of these sessions. From then on they write to each other without the review
+/// window: the window that makes it says so. Returns the new team's id.
+#[tauri::command]
+async fn team_create(app: AppHandle, name: String, members: Vec<dispatch_core::teams::Member>) -> Result<String, String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.create(&name, members)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+#[tauri::command]
+async fn team_rename(app: AppHandle, id: String, name: String) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.rename(&id, &name)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+/// Undo a team: its sessions stay, and are asked about again when they write to each other.
+#[tauri::command]
+async fn team_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.delete(&id)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+#[tauri::command]
+async fn team_add(app: AppHandle, id: String, member: dispatch_core::teams::Member) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.add(&id, member)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+#[tauri::command]
+async fn team_remove(app: AppHandle, id: String, key: String) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.remove(&id, &key)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+/// Turn a proposed team down for good.
+#[tauri::command]
+async fn team_dismiss(app: AppHandle, key: String) -> Result<(), String> {
+    let r = blocking(move || {
+        dispatch_core::teams::change(|b| {
+            b.dismiss(&key);
+            Ok(())
+        })
+        .map_err(err)
+    })
+    .await;
+    share_teams(&app);
+    r
+}
+
+/// The user changed a team: tell the window, and the paired machines (in the background).
+fn share_teams(app: &AppHandle) {
+    let _ = app.emit("dispatch:changed", ());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if peer::sync_teams().unwrap_or(false) {
+            let _ = app.emit("dispatch:changed", ());
+        }
+    });
+}
+
 /// The user changed how sessions are filed: tell the window, and the paired machines (in the
 /// background: a machine that is off must not hold the click up).
 fn share_projects(app: &AppHandle) {
@@ -1732,6 +1802,10 @@ fn start_watcher(app: AppHandle) {
                 if tick % 12 == 1 && peer::sync_projects().unwrap_or(false) {
                     let _ = app.emit("dispatch:changed", ());
                 }
+                // and team books, half a minute apart from that
+                if tick % 12 == 7 && peer::sync_teams().unwrap_or(false) {
+                    let _ = app.emit("dispatch:changed", ());
+                }
                 tick = tick.wrapping_add(1);
                 if let Ok(feed) = ops::feed(&Store::open(), 200) {
                     let (snap, events) = watch::events(prev.as_ref(), &feed);
@@ -1774,7 +1848,7 @@ pub fn run() {
         .manage(Updates::default())
         .manage(cli_sync::State::default())
         .invoke_handler(tauri::generate_handler![
-            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
+            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_delete, team_add, team_remove, team_dismiss, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
             peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, share_set

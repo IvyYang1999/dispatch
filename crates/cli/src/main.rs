@@ -121,6 +121,12 @@ enum Cmd {
     Mcp,
     /// Who am I, as the session that started this process sees it
     Whoami,
+    /// The teams the user made in the Dispatch app, each with its members (read only: a team
+    /// is made and changed in the app)
+    Teams {
+        #[arg(long)]
+        json: bool,
+    },
     /// Say in one line what a session is for (the session this command runs in, unless
     /// --session names another), without putting it in the address book
     Describe {
@@ -322,6 +328,32 @@ fn run() -> Result<i32> {
         }
         Cmd::Whoami => {
             println!("{}", serde_json::to_string_pretty(&dispatch_core::ops::whoami()?)?);
+        }
+        Cmd::Teams { json } => {
+            let v = dispatch_core::ops::teams();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let teams = v["teams"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+                if teams.is_empty() {
+                    println!("{}", t("cli.teams_none"));
+                }
+                for team in teams {
+                    println!("{}", team["name"].as_str().unwrap_or(""));
+                    for m in team["members"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+                        let s = &m["session"];
+                        let mark = if s["running"].as_bool().unwrap_or(false) { "●" } else { "○" };
+                        let place = match (m["state"].as_str().unwrap_or(""), m["machine"].as_str()) {
+                            ("here", Some(machine)) => format!("{} · {machine}", s["harness"].as_str().unwrap_or("")),
+                            ("here", None) => s["harness"].as_str().unwrap_or("").to_string(),
+                            ("away", Some(machine)) => format!("{machine} · {}", t("cli.teams_away")),
+                            ("gone", _) => t("cli.teams_gone").to_string(),
+                            _ => t("cli.teams_unpaired").to_string(),
+                        };
+                        println!("  {mark} {}  ({place})", m["name"].as_str().unwrap_or(""));
+                    }
+                }
+            }
         }
         Cmd::Describe { text, session, json } => {
             let v = dispatch_core::ops::describe(session.as_deref(), &text.join(" "))?;
