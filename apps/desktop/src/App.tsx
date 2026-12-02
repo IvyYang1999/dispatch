@@ -2371,6 +2371,16 @@ function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act
   )
 }
 
+/** `3 分钟前`: how long ago, from Unix milliseconds. */
+export function ago(ms: number): string {
+  const m = Math.floor((Date.now() - ms) / 60000)
+  if (m < 1) return t('ago.now')
+  if (m < 60) return t('ago.min', { n: m })
+  const h = Math.floor(m / 60)
+  if (h < 24) return t('ago.hour', { n: h })
+  return t('ago.day', { n: Math.floor(h / 24) })
+}
+
 /** What one version of the teams says of each team, next to the other version: only here,
  *  or with other members or another name there. */
 function versionLines(mine: Team[], other: Team[]): { id: string; name: string; n: number; note: string | null }[] {
@@ -2385,9 +2395,12 @@ function versionLines(mine: Team[], other: Team[]): { id: string; name: string; 
 /** Two machines changed teams while apart. Each goes on with its own until the user keeps one;
  *  both versions side by side, what differs marked. */
 function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act: (f: () => Promise<unknown>) => void }) {
-  const side = (title: string, teams: Team[], other: Team[], keep: 'here' | 'there', label: string) => (
+  const side = (title: string, changed: number, teams: Team[], other: Team[], keep: 'here' | 'there', label: string) => (
     <div className="tconf__side">
-      <div className="tconf__title">{title}</div>
+      <div className="tconf__title">
+        {title}
+        {changed > 0 && <span className="tconf__when">{t('teams.conflict.changed', { ago: ago(changed) })}</span>}
+      </div>
       {teams.length === 0 && <div className="tconf__line tconf__line--none">{t('teams.conflict.none')}</div>}
       {versionLines(teams, other).map((l) => (
         <div key={l.id} className="tconf__line" data-diff={l.note ? true : undefined}>
@@ -2406,8 +2419,8 @@ function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act
         <span className="tconf__sub">{t('teams.conflict.sub', { machine: c.machine })}</span>
       </div>
       <div className="tconf__sides">
-        {side(t('teams.conflict.here'), mine, c.theirs, 'here', t('teams.conflict.keepHere'))}
-        {side(c.machine, c.theirs, mine, 'there', t('teams.conflict.keepThere', { machine: c.machine }))}
+        {side(t('teams.conflict.here'), c.mine_updated, mine, c.theirs, 'here', t('teams.conflict.keepHere'))}
+        {side(c.machine, c.theirs_updated, c.theirs, mine, 'there', t('teams.conflict.keepThere', { machine: c.machine }))}
       </div>
     </div>
   )

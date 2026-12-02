@@ -793,6 +793,7 @@ button.setup__head:hover { background: var(--row-hover); }
 .tconf__side + .tconf__side { border-left: 1px solid var(--line); }
 .tconf__side > .btn { align-self: flex-start; margin-top: 6px; }
 .tconf__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--text-faint); text-transform: none; }
+.tconf__when { margin-left: 6px; font-weight: 400; }
 .tconf__line { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 12.5px; color: var(--text-strong); }
 .tconf__line--none { color: var(--text-faint); }
 .tconf__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
