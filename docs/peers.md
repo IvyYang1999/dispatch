@@ -182,6 +182,10 @@ What a paired machine can do is send letters, so each machine gets a receiving r
 letter is held until someone here approves it in the feed). At most 30 letters per five
 minutes are taken from one machine. A delivered letter is still framed for the agent as a
 message from another agent, not an instruction from the user, and names the verified sender.
+The exception is a letter whose review mark (signed by the sending machine, checked on
+arrival) says its user sent it from the review window: that counts as the user's own request
+here when the sending machine is confirmed and its rule is `all`, and the `users_word`
+setting of this machine is not `never`.
 
 ## What it does not do yet
 

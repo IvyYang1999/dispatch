@@ -132,11 +132,14 @@ pub fn run(store: &Store, input: &str) -> Result<HookOutput> {
     letters.sort_by(|a, b| a.created.cmp(&b.created));
     let mut items = String::new();
     let mut n = 0;
+    // one of them counts as the user's own request: the footer says what that means
+    let mut word = false;
     for l in letters.iter_mut() {
         // another run of the hook has this one
         let Some(claimed) = claim(&l.path) else { continue };
         l.path = claimed;
         n += 1;
+        word |= crate::send::users_word(l);
         items.push_str(
             &t("hook.item")
                 .replace("{i}", &n.to_string())
@@ -157,7 +160,7 @@ pub fn run(store: &Store, input: &str) -> Result<HookOutput> {
     }
     let mut text = t("hook.header").replace("{n}", &n.to_string());
     text.push_str(&items);
-    text.push_str(&t("hook.footer").replace("{cmd}", &crate::model::self_cmd()));
+    text.push_str(&t(if word { "hook.footer_word" } else { "hook.footer" }).replace("{cmd}", &crate::model::self_cmd()));
     Ok(HookOutput { text, to_stderr: event == "Stop", exit_code: if event == "Stop" { 2 } else { 0 } })
 }
 
