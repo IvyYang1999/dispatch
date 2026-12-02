@@ -364,6 +364,74 @@ fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home_dir().join(".codex"))
 }
 
+/// Whether the Codex desktop app is running on this machine. A thread nobody has loaded is
+/// then opened there, where the user sees it and can type in it, rather than run by a Codex
+/// of our own that they cannot see and that keeps them out of the thread. Told on macOS only;
+/// elsewhere the answer is no, and such a thread is run in the background as before.
+pub fn desktop_running() -> bool {
+    desktop_among(&crate::discover::ps_commands(), &desktop_bundle())
+}
+
+/// The app bundle a Codex thread is opened in: the one macOS opens `codex://` links with. It is
+/// not the same on every machine (`/Applications/Codex.app` on one, `/Applications/ChatGPT.app`
+/// on another), so it is asked, not guessed from a name; the answer is kept for ten minutes,
+/// since it only changes when the user installs another app. When macOS cannot say, any
+/// `Codex.app`.
+fn desktop_bundle() -> String {
+    static KNOWN: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(600)) {
+        *known = Some((Instant::now(), link_handler()));
+    }
+    known.as_ref().and_then(|(_, b)| b.clone()).unwrap_or_else(|| ANY_CODEX_APP.into())
+}
+
+const ANY_CODEX_APP: &str = "/Codex.app";
+
+/// The bundle macOS would open a `codex://` link with, asked of LaunchServices (no app is
+/// started, nothing is sent to one). None when there is none, or it cannot be asked in three
+/// seconds.
+#[cfg(target_os = "macos")]
+fn link_handler() -> Option<String> {
+    const ASK: &str = r#"ObjC.import("AppKit"); var u = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("codex://threads/x")); u.isNil() ? "" : u.path.js"#;
+    let mut child = Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", ASK]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(30)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    bundle_from(&out)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn link_handler() -> Option<String> {
+    None
+}
+
+/// An app bundle's path out of what was answered: one absolute path ending in `.app`.
+fn bundle_from(answer: &str) -> Option<String> {
+    let path = answer.trim().trim_end_matches('/');
+    (path.starts_with('/') && path.ends_with(".app") && !path.contains('\n')).then(|| path.to_string())
+}
+
+/// `desktop_running`, from every process's command line. The app's own program is the one
+/// directly in the bundle's `Contents/MacOS` (whatever it is called); its helpers live in their
+/// own bundles further down, and the `codex` the app carries in `Resources` is the command
+/// line, which is what our own background runs start.
+fn desktop_among(commands: &str, bundle: &str) -> bool {
+    let program = format!("{bundle}/Contents/MacOS/");
+    cfg!(target_os = "macos") && commands.lines().any(|l| l.contains(&program))
+}
+
 /// Whether some Codex process (the app, a terminal, the daemon) has this thread open now.
 /// Every Codex process that loads a thread holds a lock on `thread-writer-locks/<id>.lock`
 /// for as long as it has it, so that no two of them write one thread. The probe takes Codex's
@@ -1383,6 +1451,41 @@ fn parse_traits(head: &str, tail: &str) -> Traits {
 #[cfg(test)]
 mod traits_tests {
     use super::*;
+
+    /// On this machine: `cargo test -p dispatch-core probe_codex_link_handler -- --ignored --nocapture`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn probe_codex_link_handler() {
+        let started = Instant::now();
+        let handler = link_handler();
+        println!("codex:// opens with {handler:?} (asked in {} ms); running: {}", started.elapsed().as_millis(), desktop_running());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_desktop_app_is_told_from_its_helpers_and_from_the_command_line() {
+        // the app itself, whatever its program is called
+        assert!(desktop_among("/sbin/launchd\n/Applications/Codex.app/Contents/MacOS/ChatGPT\n", "/Applications/Codex.app"));
+        assert!(desktop_among("/Users/y/Applications/Codex.app/Contents/MacOS/Codex --flag", ANY_CODEX_APP));
+        // the command line the app carries, which a background run of our own starts
+        assert!(!desktop_among("/Applications/Codex.app/Contents/Resources/codex app-server --listen stdio://", ANY_CODEX_APP));
+        // a helper left behind without the app, a terminal Codex, another app
+        assert!(!desktop_among("/Applications/Codex.app/Contents/Frameworks/Codex Helper (Renderer).app/Contents/MacOS/Codex Helper (Renderer) --type=renderer", ANY_CODEX_APP));
+        assert!(!desktop_among("/opt/homebrew/bin/codex resume 019a0000-1111-7222-8333-444455556666\n/Applications/Claude.app/Contents/MacOS/Claude", ANY_CODEX_APP));
+        assert!(!desktop_among("", ANY_CODEX_APP));
+        // the app that takes `codex://` links is installed under another name (seen on the main
+        // Mac, 2026-11-27): it is the one macOS names, not one called Codex
+        let chatgpt = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT\n/Applications/ChatGPT.app/Contents/Resources/codex app-server --listen stdio://";
+        assert!(desktop_among(chatgpt, "/Applications/ChatGPT.app"));
+        assert!(!desktop_among(chatgpt, ANY_CODEX_APP), "an app of that name is not taken for it unless macOS says it opens the links");
+        assert!(!desktop_among("/Applications/ChatGPT.app/Contents/Frameworks/ChatGPT Helper.app/Contents/MacOS/ChatGPT Helper", "/Applications/ChatGPT.app"));
+        assert!(!desktop_among("/Applications/Codex.app/Contents/MacOS/Codex", "/Applications/ChatGPT.app"), "nor another app when the links go elsewhere");
+        // what macOS answered
+        assert_eq!(bundle_from("/Applications/ChatGPT.app\n").as_deref(), Some("/Applications/ChatGPT.app"));
+        assert_eq!(bundle_from("/Users/y/Applications/Codex.app/\n").as_deref(), Some("/Users/y/Applications/Codex.app"));
+        assert!(bundle_from("").is_none() && bundle_from("\n").is_none() && bundle_from("execution error: -1708").is_none() && bundle_from("/usr/bin/open").is_none());
+    }
 
     #[test]
     fn the_latest_turn_says_the_policy() {
