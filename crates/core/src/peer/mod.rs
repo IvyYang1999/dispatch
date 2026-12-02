@@ -467,6 +467,8 @@ static TOLD: LazyLock<Mutex<HashMap<(String, String), Told>>> = LazyLock::new(||
 pub struct Told {
     pub about: Option<String>,
     pub roles: Vec<crate::about::RoleLine>,
+    /// Which repository it works in (`repo::digest` on its machine).
+    pub repo: Option<String>,
 }
 
 /// What its machine said a remote session is for, the last time it listed or found it.
@@ -480,10 +482,10 @@ fn remember_told(host_id: &str, rs: &wire::RemoteSession) {
         told.clear();
     }
     let key = (host_id.to_string(), rs.session.id.to_lowercase());
-    if rs.about.is_none() && rs.roles.is_empty() {
+    if rs.about.is_none() && rs.roles.is_empty() && rs.repo.is_none() {
         told.remove(&key);
     } else {
-        told.insert(key, Told { about: rs.about.clone(), roles: rs.roles.clone() });
+        told.insert(key, Told { about: rs.about.clone(), roles: rs.roles.clone(), repo: rs.repo.clone() });
     }
 }
 
@@ -815,6 +817,52 @@ pub(crate) fn take_projects(theirs: Value) -> Result<Value> {
     Ok(serde_json::to_value(crate::projects::to_wire(&crate::projects::load(), &me.id))?)
 }
 
+/// A team book that came from another machine: keep it when it is newer than this machine's,
+/// and answer with the book this machine has now, both in wire form.
+pub(crate) fn take_teams(theirs: Value) -> Result<Value> {
+    let me = me()?;
+    let mine = crate::teams::load();
+    if let Ok(theirs) = serde_json::from_value::<crate::teams::Book>(theirs) {
+        if theirs.updated > mine.updated {
+            crate::teams::adopt(&crate::teams::from_wire(&theirs, &me.id))?;
+        }
+    }
+    Ok(serde_json::to_value(crate::teams::to_wire(&crate::teams::load(), &me.id))?)
+}
+
+/// Peers that did not understand the teams request (an older Dispatch), and when.
+static NO_TEAMS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// Compare team books with every machine the user confirmed and lets deliver everything, when
+/// it can be reached: the newer book wins on both sides. True when this machine's book changed.
+pub fn sync_teams() -> Result<bool> {
+    let me = me()?;
+    let mut changed = false;
+    for p in peers()?.into_iter().filter(|p| p.verified && p.rule == "all" && online(p)) {
+        if NO_TEAMS.lock().unwrap().as_ref().and_then(|m| m.get(&p.id)).map(|t| t.elapsed() < Duration::from_secs(600)).unwrap_or(false) {
+            continue;
+        }
+        let mine = crate::teams::load();
+        let book = serde_json::to_value(crate::teams::to_wire(&mine, &me.id))?;
+        match ask(&p, &Request::Teams { book }) {
+            Ok(Response::Teams { book }) => {
+                if let Ok(theirs) = serde_json::from_value::<crate::teams::Book>(book) {
+                    if theirs.updated > mine.updated {
+                        crate::teams::adopt(&crate::teams::from_wire(&theirs, &me.id))?;
+                        changed = true;
+                    }
+                }
+            }
+            Err(PeerError::Offline(_)) => {}
+            // it closed on a request it does not know, or said no: leave it be for ten minutes
+            _ => {
+                NO_TEAMS.lock().unwrap().get_or_insert_with(Default::default).insert(p.id.clone(), Instant::now());
+            }
+        }
+    }
+    Ok(changed)
+}
+
 /// Peers that did not understand the projects request (an older Dispatch), and when.
 static NO_PROJECTS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
@@ -1074,6 +1122,19 @@ mod tests {
         // something that is not a book is not kept
         assert!(take_projects(serde_json::json!("nonsense")).is_ok());
         assert_eq!(projects::load().updated, 200);
+
+        // the team book goes the same way: the newer one is kept, a member here is this machine's
+        use crate::teams::{self, Member, Team};
+        let team = |updated: i64, name: &str| teams::Book { teams: vec![Team { id: "t-1".into(), name: name.into(), created: 1, members: vec![Member { key: format!("{}|aaa", me.id), name: "A".into() }, Member { key: "other|bbb".into(), name: "B".into() }] }], dismissed: vec![], updated };
+        let answer = take_teams(serde_json::to_value(team(300, "Shop")).unwrap()).unwrap();
+        let kept = teams::load();
+        assert_eq!((kept.updated, kept.teams[0].name.as_str()), (300, "Shop"));
+        assert!(kept.together("|aaa", "other|bbb"), "the member on this machine is this machine's");
+        assert_eq!(answer["teams"][0]["members"][0]["key"], format!("{}|aaa", me.id), "on the wire this machine goes by its id");
+        let answer = take_teams(serde_json::to_value(team(250, "Older")).unwrap()).unwrap();
+        assert_eq!((teams::load().teams[0].name.as_str(), answer["teams"][0]["name"].as_str()), ("Shop", Some("Shop")), "an older book changes nothing and is told ours");
+        assert!(take_teams(serde_json::json!("nonsense")).is_ok());
+        assert_eq!(teams::load().updated, 300);
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }

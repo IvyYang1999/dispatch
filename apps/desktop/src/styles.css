@@ -727,3 +727,60 @@ button.setup__head:hover { background: var(--row-hover); }
 .wagent__name { font-weight: 600; color: var(--text-strong); }
 .wagent__state { font-size: 12px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
 .wagent__check { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: var(--replied); color: #fff; font-size: 13px; font-weight: 700; }
+
+/* ---- Teams: sessions the user put together; they message each other without the review window ---- */
+.teams__note { font-size: 11.5px; line-height: 1.45; color: var(--text-faint); }
+.section-head__sub + .teams__note { margin-top: 3px; }
+.team__head { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 9px 12px 9px 16px; }
+.team__head--top { align-items: flex-start; }
+.team__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.team__title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.team__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--text-strong); }
+.team__count { flex: none; font-size: 11.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.team__why { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+.team__acts { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.team__rename { flex: 1; min-width: 0; display: flex; }
+.team__rename .input { flex: 1; max-width: 280px; }
+.team__chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.team__confirm { display: flex; align-items: center; gap: 6px; padding: 9px 12px 9px 16px; background: var(--failed-soft); }
+.team__confirmtext { flex: 1; min-width: 0; margin-right: 4px; font-size: 12px; line-height: 1.45; color: var(--text-strong); }
+.team__members { padding: 4px 6px 6px; display: flex; flex-direction: column; }
+.team__note { padding: 6px 10px 4px; font-size: 11.5px; color: var(--text-faint); }
+.team__trust { padding: 9px 11px; border-radius: 8px; font-size: 12px; line-height: 1.5; color: var(--text-strong); background: var(--working-soft); }
+/* a member: who, where, whether it is up; the actions take their room from the start so nothing moves on hover */
+.tmember { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 6px 4px 10px; border-radius: 6px; }
+.tmember[data-link]:hover { background: var(--row-hover); }
+.tmember__who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.tmember__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text-strong); }
+.tmember__host { flex: 0 1 auto; min-width: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+.tmember[data-off] .tmember__name { color: var(--text-faint); }
+.tmember[data-off] > .avatar, .tmember[data-off] > .avatar-wrap { opacity: 0.5; }
+.tmember .line__presence { flex: none; }
+.tmember__state { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-faint); }
+.tmember__acts { flex: none; display: inline-flex; align-items: center; gap: 1px; opacity: 0; }
+.tmember:hover .tmember__acts, .tmember:focus-within .tmember__acts { opacity: 1; }
+.tchip { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 240px; height: 22px; padding: 0 8px 0 3px; border-radius: 11px; background: var(--tag); font-size: 12px; color: var(--text-strong); }
+.tchip__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tchip .chip__host { flex: 0 1 auto; min-width: 0; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tchip__x { flex: none; width: 16px; height: 16px; margin-right: -4px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; line-height: 1; color: var(--text-faint); }
+.tchip__x:hover { background: var(--line); color: var(--text-strong); }
+.card.teams__empty { align-items: center; gap: 6px; padding: 26px 16px; text-align: center; }
+.card.teams__empty > * + * { border-top: 0; }
+.teams__emptytitle { font-weight: 600; color: var(--text-strong); }
+.teams__emptybody { max-width: 360px; font-size: 12.5px; line-height: 1.5; color: var(--text); }
+.teams__empty .btn { margin-top: 8px; }
+/* the sheet that makes a team or adds to one: the list gives way at the window's smallest height */
+.sheet__card--team { width: 480px; max-height: calc(100vh - 32px); }
+.sheet__card--team > * { flex: none; }
+.sheet__card--team > .tpick { flex: 1 1 auto; min-height: 0; }
+.tpick__chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 52px; overflow-y: auto; }
+.tpick__list { flex: 1 1 auto; min-height: 96px; max-height: 260px; overflow-y: auto; margin: 0 -6px; }
+.tpick__row { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 4px 6px; border-radius: 6px; }
+.tpick__row:hover { background: var(--row-hover); }
+.tpick__row[data-on] { background: var(--row-selected); }
+.tpick__row input { flex: none; margin: 0; accent-color: var(--accent); }
+.tpick__who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tpick__line { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.tpick__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; color: var(--text-strong); }
+.tpick__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+.tpick__none { padding: 14px 6px; font-size: 12px; color: var(--text-faint); }

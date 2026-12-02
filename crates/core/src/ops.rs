@@ -121,6 +121,126 @@ fn bare_caller(c: &Caller) -> Session {
     s
 }
 
+/// What `whoami` tells a session the user put in a team.
+const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it.";
+
+/// The teams the calling session shares with others (`teams`).
+struct Mates {
+    book: crate::teams::Book,
+    me: Option<String>,
+}
+
+impl Mates {
+    fn load() -> Self {
+        let book = crate::teams::load();
+        // no team at all: nobody is asked who is calling
+        let me = if book.teams.is_empty() { None } else { caller().map(|c| crate::teams::member_key(None, &c.id)) };
+        Mates { book, me }
+    }
+
+    /// The names of the teams this session and the caller are both in.
+    fn with(&self, s: &Session) -> Vec<String> {
+        match &self.me {
+            Some(me) => self.book.shared(me, &crate::teams::key_of(s)),
+            None => vec![],
+        }
+    }
+
+    fn tag(&self, s: &Session, v: &mut Value) {
+        let names = self.with(s);
+        if !names.is_empty() {
+            v["team"] = json!(names);
+        }
+    }
+}
+
+/// A team member as a session, when this machine knows it now: among the recent sessions here
+/// and on paired machines, else (one of this machine's) from its files.
+fn member_session(key: &str, all: &[Session]) -> Option<Session> {
+    let (host, id) = crate::teams::parts(key);
+    all.iter().find(|s| crate::teams::key_of(s) == key).cloned().or_else(|| if host.is_none() { discover::lookup_files(id) } else { None })
+}
+
+/// The surest way to write to a session: its address-book name when it has one, else its id,
+/// with its machine in front when it is elsewhere.
+fn sure_address(s: &Session, view: &crate::about::View) -> String {
+    let host_id = s.host.as_ref().map(|h| h.id.as_str());
+    let handle = view.contacts().iter().find(|c| c.session_id.eq_ignore_ascii_case(&s.id) && c.host.as_ref().map(|h| h.id.as_str()) == host_id).map(|c| c.name.clone()).unwrap_or_else(|| s.id.clone());
+    match &s.host {
+        Some(h) => format!("{}/{handle}", h.name),
+        None => handle,
+    }
+}
+
+/// The teams a session of this machine is in, each with its other members and how to write to them.
+fn teams_of(id: &str) -> Vec<Value> {
+    let book = crate::teams::load();
+    let me = crate::teams::member_key(None, id);
+    if book.of(&me).is_empty() {
+        return vec![];
+    }
+    let all = discover::sessions();
+    let view = crate::about::View::load();
+    let peers = crate::peer::peers().unwrap_or_default();
+    teams_with(&book, &me, &all, &view, &peers)
+}
+
+/// `teams_of`, from what it looks at.
+fn teams_with(book: &crate::teams::Book, me: &str, all: &[Session], view: &crate::about::View, peers: &[crate::peer::PeerInfo]) -> Vec<Value> {
+    let mate = |m: &crate::teams::Member| {
+        let (host, id) = crate::teams::parts(&m.key);
+        match member_session(&m.key, all) {
+            Some(s) => json!({ "name": s.display_name(), "address": sure_address(&s, view), "harness": s.harness.label(), "machine": s.host.as_ref().map(|h| h.name.clone()), "running": s.running, "active": crate::about::active_text(s.running, s.last_active, crate::model::now_ms()), "about": view.of(&s).about }),
+            None => match host.and_then(|h| peers.iter().find(|p| p.id == h)) {
+                // on a paired machine that is not answering, or idle too long to be listed:
+                // still written to by its id
+                Some(p) => json!({ "name": m.name, "address": format!("{}/{id}", p.name), "machine": p.name, "seen": false }),
+                None => json!({ "name": m.name, "gone": true }),
+            },
+        }
+    };
+    book.of(me).iter().map(|t| json!({ "name": t.name, "members": t.members.iter().filter(|m| m.key != me).map(&mate).collect::<Vec<_>>() })).collect()
+}
+
+/// The teams the user made and the ones worth proposing, as the app shows them. A member
+/// comes with its session when this machine knows it now, else with why not (`state`: `gone`
+/// for one of this machine's with no record left, `away` for one on a paired machine that
+/// does not list it now, `unpaired` for one on a machine this one is not paired with).
+pub fn teams() -> Value {
+    let hook_on = hook::installed();
+    let view = crate::about::View::load();
+    let book = crate::teams::load();
+    let filing = crate::projects::load();
+    let all = discover::sessions();
+    let peers = crate::peer::peers().unwrap_or_default();
+    let member = |m: &crate::teams::Member| {
+        let (host, _) = crate::teams::parts(&m.key);
+        let peer = host.and_then(|h| peers.iter().find(|p| p.id == h));
+        let found = member_session(&m.key, &all);
+        let state = match (&found, host, peer) {
+            (Some(_), _, _) => "here",
+            (None, None, _) => "gone",
+            (None, Some(_), Some(_)) => "away",
+            (None, Some(_), None) => "unpaired",
+        };
+        let name = found.as_ref().map(|s| s.display_name()).unwrap_or_else(|| m.name.clone());
+        let session = found.map(|s| {
+            let mut v = session_json_with(&s, hook_on, &view);
+            v["group"] = json!(filing.group_of(&s));
+            v
+        });
+        json!({ "key": m.key, "name": name, "state": state, "machine": peer.map(|p| p.name.clone()), "session": session })
+    };
+    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+    // which repository a session works in: read here for this machine's, as told for another's
+    let repo = |s: &Session| match &s.host {
+        None => s.cwd.as_deref().and_then(crate::repo::digest),
+        Some(h) => crate::peer::told(&h.id, &s.id).and_then(|t| t.repo),
+    };
+    let suggestions: Vec<Value> = crate::teams::suggestions(&book, &all, &filing, &repo, crate::model::now_ms()).iter().map(|s| json!({ "key": s.key, "name": s.name, "why": s.why, "members": s.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+    json!({ "teams": teams, "suggestions": suggestions })
+}
+
 /// Who is calling, as `dispatch_whoami` answers.
 pub fn whoami() -> Result<Value> {
     let me = crate::peer::me()?;
@@ -134,6 +254,12 @@ pub fn whoami() -> Result<Value> {
             // nothing says what this session is for, and it shares more than its name: ask it once
             if known.about.is_none() && crate::share::level(&c.id, None) != "none" {
                 v["note"] = json!(ABOUT_NOTE);
+            }
+            // who the user put it together with: the ones to write to first
+            let teams = teams_of(&c.id);
+            if !teams.is_empty() {
+                v["teams"] = json!(teams);
+                v["teams_note"] = json!(TEAMS_NOTE);
             }
             v
         }
@@ -296,17 +422,18 @@ pub fn find_sessions(query: &str) -> Vec<(Session, &'static str)> {
     // where whoever is asking is filed: the same work, on whichever machine, comes first
     let filing = crate::projects::load();
     let mine = caller().and_then(|c| discover::lookup(&c.id)).map(|s| filing.group_of(&s)).filter(|g| !g.name.is_empty()).map(|g| g.id);
-    in_order(out, &exact, mine.as_deref(), &filing)
+    let mates = Mates::load();
+    in_order(out, &exact, &|s| !mates.with(s).is_empty(), mine.as_deref(), &filing)
 }
 
 /// What a search found, in the order a sender reads it: one named exactly by the query, then
-/// those filed in the same project as whoever is asking (`mine`), then those found by what
-/// they are called or where they are before those found only by what they were asked, running
-/// ones, and the most recently active.
-fn in_order(found: Vec<(Session, &'static str)>, exact: &dyn Fn(&Session) -> bool, mine: Option<&str>, filing: &crate::projects::Book) -> Vec<(Session, &'static str)> {
-    let mut keyed: Vec<(bool, bool, (Session, &'static str))> = found.into_iter().map(|(s, r)| (exact(&s), mine.map(|id| filing.group_of(&s).id == id).unwrap_or(false), (s, r))).collect();
-    keyed.sort_by(|(ea, ma, (a, ra)), (eb, mb, (b, rb))| eb.cmp(ea).then(mb.cmp(ma)).then((*ra == "asked").cmp(&(*rb == "asked"))).then(b.running.cmp(&a.running)).then(b.last_active.cmp(&a.last_active)));
-    keyed.into_iter().map(|(_, _, x)| x).collect()
+/// those in a team with whoever is asking (`mate`), then those filed in the same project as them
+/// (`mine`), then those found by what they are called or where they are before those found
+/// only by what they were asked, running ones, and the most recently active.
+fn in_order(found: Vec<(Session, &'static str)>, exact: &dyn Fn(&Session) -> bool, mate: &dyn Fn(&Session) -> bool, mine: Option<&str>, filing: &crate::projects::Book) -> Vec<(Session, &'static str)> {
+    let mut keyed: Vec<((bool, bool, bool), (Session, &'static str))> = found.into_iter().map(|(s, r)| ((exact(&s), mate(&s), mine.map(|id| filing.group_of(&s).id == id).unwrap_or(false)), (s, r))).collect();
+    keyed.sort_by(|(ka, (a, ra)), (kb, (b, rb))| kb.cmp(ka).then((*ra == "asked").cmp(&(*rb == "asked"))).then(b.running.cmp(&a.running)).then(b.last_active.cmp(&a.last_active)));
+    keyed.into_iter().map(|(_, x)| x).collect()
 }
 
 /// What `find_sessions` finds, as candidates for an agent: at most `FIND_MAX`, with how many matched.
@@ -316,8 +443,20 @@ pub fn find(query: &str) -> Value {
     let filing = crate::projects::load();
     let all = find_sessions(query);
     let count = all.len();
-    let out: Vec<Value> = all.iter().take(FIND_MAX).map(|(s, r)| with_reason(s, r, hook_on, &book, &filing)).collect();
+    let mates = Mates::load();
+    let out: Vec<Value> = all
+        .iter()
+        .take(FIND_MAX)
+        .map(|(s, r)| {
+            let mut v = with_reason(s, r, hook_on, &book, &filing);
+            mates.tag(s, &mut v);
+            v
+        })
+        .collect();
     let mut note = "Send only when exactly one candidate is the right one; otherwise ask the user or refine the query. Sessions of any age are searched; every word of the query must match. A session is also found by what it was asked lately (reason `asked`), so words for the work itself are worth trying when a name is not known. `about` says what a candidate is for and `active` how long ago it last did anything: one that has not been active for weeks has probably lost its context. `roles` are things a candidate answers for that have no session of their own (a scheduled task, a bot): write to that session about them.".to_string();
+    if out.iter().any(|v| v.get("team").is_some()) {
+        note.push_str(" `team` names the team(s) a candidate is in with you: the user put you together, and a message between you is delivered without their review window.");
+    }
     if count > out.len() {
         note = format!("{count} sessions matched; these are the {} most relevant. Add a word to narrow it down. {note}", out.len());
     }
@@ -373,7 +512,16 @@ pub fn search(query: &str) -> Value {
     let book = crate::about::View::load();
     let filing = crate::projects::load();
     // what each was asked lately, for the first screenful: enough to tell candidates apart
-    let out: Vec<Value> = find_sessions(query).iter().enumerate().map(|(i, (s, r))| if i < FIND_MAX { with_reason(s, r, hook_on, &book, &filing) } else { with_reason_only(s, r, hook_on, &book, &filing) }).collect();
+    let mates = Mates::load();
+    let out: Vec<Value> = find_sessions(query)
+        .iter()
+        .enumerate()
+        .map(|(i, (s, r))| {
+            let mut v = if i < FIND_MAX { with_reason(s, r, hook_on, &book, &filing) } else { with_reason_only(s, r, hook_on, &book, &filing) };
+            mates.tag(s, &mut v);
+            v
+        })
+        .collect();
     json!({ "query": query, "count": out.len(), "sessions": out })
 }
 
@@ -1511,9 +1659,48 @@ mod tests {
         let ids = |v: Vec<(Session, &'static str)>| v.into_iter().map(|(s, _)| s.id).collect::<Vec<_>>();
         // asked from a session in that project: the exact name still leads, then the project's
         // own (called so before asked so), then the rest as before (running, then the newest)
-        assert_eq!(ids(in_order(found.clone(), &exact, Some(&project), &filing)), ["the-exact-one", "named-in-project", "asked-in-project", "old-dcc-thread", "newer-elsewhere"]);
+        let nobody = |_: &Session| false;
+        assert_eq!(ids(in_order(found.clone(), &exact, &nobody, Some(&project), &filing)), ["the-exact-one", "named-in-project", "asked-in-project", "old-dcc-thread", "newer-elsewhere"]);
         // asked by nobody in particular (the app, a terminal): the order it always had
-        assert_eq!(ids(in_order(found, &exact, None, &filing)), ["the-exact-one", "old-dcc-thread", "newer-elsewhere", "named-in-project", "asked-in-project"]);
+        assert_eq!(ids(in_order(found.clone(), &exact, &nobody, None, &filing)), ["the-exact-one", "old-dcc-thread", "newer-elsewhere", "named-in-project", "asked-in-project"]);
+        // one in a team with whoever is asking: after the exact name, before its project's own
+        let mate = |x: &Session| x.id == "newer-elsewhere";
+        assert_eq!(ids(in_order(found, &exact, &mate, Some(&project), &filing)), ["the-exact-one", "newer-elsewhere", "named-in-project", "asked-in-project", "old-dcc-thread"]);
+    }
+
+    /// A session is told its teams: each other member with the surest way to write to it, one on
+    /// a paired machine that does not list it now still by its id, and never itself.
+    #[test]
+    fn a_session_is_told_its_teams_and_how_to_write_to_their_members() {
+        let s = |id: &str, name: &str, host: Option<&str>| {
+            let mut x = crate::peer::remote_target(host.unwrap_or(""), host.unwrap_or(""), id, Some(name.to_string()), crate::model::Harness::Codex);
+            if host.is_none() {
+                x.host = None;
+            }
+            x
+        };
+        let member = |key: &str, name: &str| crate::teams::Member { key: key.into(), name: name.into() };
+        let mut book = crate::teams::Book::default();
+        book.create("Shop", vec![member("|me", "Me"), member("|near", "Near"), member("mini|far", "Far"), member("mini|idle", "Idle"), member("lost|x", "Lost")]).unwrap();
+        book.create("Docs", vec![member("|near", "Near"), member("|other", "Other")]).unwrap();
+        let all = vec![s("me", "Me", None), s("near", "Near now", None), s("far", "Far", Some("mini"))];
+        let peers: Vec<crate::peer::PeerInfo> = vec![serde_json::from_value(json!({ "id": "mini", "name": "mini", "public_key": "" })).unwrap()];
+        // nothing is in the address book, and nothing says what anyone is for
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dispatch-ops-team-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let view = crate::about::View::with(vec![]);
+        let got = teams_with(&book, "|me", &all, &view, &peers);
+        assert_eq!(got.len(), 1, "only the team it is in: {got:?}");
+        assert_eq!(got[0]["name"], "Shop");
+        let mates = got[0]["members"].as_array().unwrap();
+        assert_eq!(mates.iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Near now", "Far", "Idle", "Lost"], "not itself; a session found goes by what it is called now");
+        assert_eq!((mates[0]["address"].as_str(), mates[1]["address"].as_str()), (Some("near"), Some("mini/far")));
+        assert_eq!((mates[2]["address"].as_str(), mates[2]["seen"].as_bool()), (Some("mini/idle"), Some(false)), "not listed now: still written to by its id");
+        assert_eq!((mates[3]["gone"].as_bool(), mates[3].get("address")), (Some(true), None), "a machine this one is not paired with: no address to give");
+        assert!(teams_with(&book, "|stranger", &all, &view, &peers).is_empty());
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

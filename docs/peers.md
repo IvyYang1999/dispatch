@@ -68,6 +68,13 @@ reuse B's proof on their own connection to A.
 | `deliver { letter }` | a paired peer | `delivered { status, route, detail }` |
 | `status { dispatch_id }` | a paired peer | `status { copies: [{ letter, kind, stage_key }] }` |
 | `cancel { letter_id }` | a paired peer | `ok` |
+| `teams { book }` | a paired peer that is confirmed and whose rule is `all` | `teams { book }`: the newer of the two team books is kept on both sides (compared by when the user last changed it); a peer that predates teams closes the connection and is not asked again for ten minutes |
+
+A session in the `sessions` answer may carry `repo`: a digest of where its folder's code comes
+from (the `origin` remote's host and path, hashed; never the address itself), for a session
+active in the last 30 days that shares more than its name. It is how two machines tell that
+folders with different names are the same work, for suggesting a team. The answer never waits
+on the disk for it: a folder not looked at yet is left out and read in the background.
 
 Every connection ends with the peer's static key checked against `peers.json`; anything
 but `hello` and `pair` from an unknown key is answered with an error and closed. Bodies are
@@ -159,6 +166,16 @@ What a relay (or anyone on the path) can and cannot do:
   is refused until the machine is paired again.
 - It can see both machines' IP addresses, when they connect and how much they send, and it can
   delay or drop traffic. Dropped letters stay queued and the sweep tries again.
+
+Teams (sessions the user put together, which then write to each other without the review
+window) are one book kept the same on paired machines. A book is taken only from a machine
+that is confirmed and may deliver everything (`all`): a newer book from it decides which of
+this machine's sessions skip review, so it is not taken from a machine trusted with less.
+Dispatch is built for one person's machines: pairing a machine says it is yours, and there is
+no notion of a machine that belongs to someone else. Pair only machines that are yours. One
+that is confirmed and given `all` can change your teams, and so decide which sessions here
+write to each other unseen. Working with another person's agents would need its own kind of
+pairing, one that never grants this; it does not exist.
 
 What a paired machine can do is send letters, so each machine gets a receiving rule here:
 `all` (deliver), `contacts` (only to sessions in this machine's address book) or `ask` (each

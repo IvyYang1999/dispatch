@@ -77,6 +77,10 @@ pub enum Request {
     /// whichever of ours is newer and answer with what you have now. A machine that predates
     /// this closes the connection, and is not asked again for a while.
     Projects { book: serde_json::Value },
+    /// My team book (which sessions the user put together), with every machine by its id.
+    /// Keep whichever of ours is newer and answer with what you have now. A machine that
+    /// predates this closes the connection, and is not asked again for a while.
+    Teams { book: serde_json::Value },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +112,7 @@ pub enum Response {
     Status { copies: Vec<RemoteCopy> },
     Transcript { turns: Vec<crate::transcript::Turn> },
     Projects { book: serde_json::Value },
+    Teams { book: serde_json::Value },
     Ok,
     Error { message: String },
 }
@@ -131,6 +136,11 @@ pub struct RemoteSession {
     /// What it answers for that has no session of its own (a scheduled task, a bot).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<crate::about::RoleLine>,
+    /// Which repository its folder is a checkout of, as a digest that is the same on every
+    /// machine (`repo::digest`; never the address). For a session lately at work, unless it
+    /// shares nothing but its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

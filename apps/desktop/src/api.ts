@@ -357,6 +357,39 @@ export interface WaitItem {
   session: { id: string; name: string; app_name: string | null; harness: string; desktop: boolean; avatar: Look | null; url: string | null }
 }
 
+/** One session in a team. `key` is `<machine id>|<session id lowercase>`, the machine id empty here. */
+export interface TeamMember {
+  key: string
+  /** What it is called now, or was when it was put in. */
+  name: string
+  /** here: `session` is set. gone: one of this machine's, no record left. away: a paired machine
+   *  does not list it now. unpaired: on a machine not paired with this one. */
+  state: 'here' | 'gone' | 'away' | 'unpaired'
+  /** The paired machine's name; null for this machine. */
+  machine: string | null
+  session: Session | null
+}
+/** Sessions the user put together: they message each other without the review window. */
+export interface Team {
+  id: string
+  name: string
+  created: number
+  members: TeamMember[]
+}
+/** A team Dispatch thinks fits; nothing is made until the user says so. */
+export interface TeamSuggestion {
+  key: string
+  name: string
+  why: 'machines' | 'project'
+  members: TeamMember[]
+}
+export interface TeamsView {
+  teams: Team[]
+  suggestions: TeamSuggestion[]
+}
+/** The key a session goes into a team under. */
+export const memberKey = (s: Session) => `${s.host?.id ?? ''}|${s.id.toLowerCase()}`
+
 export interface OpenResult {
   kind: 'url' | 'command' | 'app' | 'note'
   url?: string
@@ -442,4 +475,11 @@ export const api = {
   setShareDefault: (level: ShareLevel) => invoke<string>('set_share_default', { level }),
   shareSet: (id: string, level: ShareLevel) => invoke<string>('share_set', { id, level }),
   peerSetAddress: (name: string, address: string | null) => invoke<{ id: string; name: string; address: string | null }>('peer_set_address', { name, address }),
+  teamsView: () => invoke<TeamsView>('teams_view'),
+  teamCreate: (name: string, members: { key: string; name: string }[]) => invoke<string>('team_create', { name, members }),
+  teamRename: (id: string, name: string) => invoke<void>('team_rename', { id, name }),
+  teamDelete: (id: string) => invoke<void>('team_delete', { id }),
+  teamAdd: (id: string, member: { key: string; name: string }) => invoke<void>('team_add', { id, member }),
+  teamRemove: (id: string, key: string) => invoke<void>('team_remove', { id, key }),
+  teamDismiss: (key: string) => invoke<void>('team_dismiss', { key }),
 }
