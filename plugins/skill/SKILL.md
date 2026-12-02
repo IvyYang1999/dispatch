@@ -44,7 +44,10 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    post it to the team's channel with `dispatch_post` (without MCP,
    `dispatch post <team> "<text>" -m <member>`): every member gets it, and
    only the members you mention are woken; the others read it the next time
-   they speak. `dispatch_channel` shows what the team posted.
+   they speak. `dispatch_channel` shows what the team posted, and
+   `dispatch_context` on a member gives its latest rounds (only the ones
+   since you last looked; `all` for all of them): read those before asking
+   a teammate what it is doing.
 2. Locate the recipient with `dispatch_find` (a few words: a name, a project
    or folder, a word from its title, `codex`; every word must match) or
    `dispatch_sessions`. `dispatch_find` searches sessions of any age on every

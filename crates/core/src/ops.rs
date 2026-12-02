@@ -122,7 +122,7 @@ fn bare_caller(c: &Caller) -> Session {
 }
 
 /// What `whoami` tells a session the user put in a team.
-const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. To tell the whole team something (a decision, a change others build on, a step finished), post it with dispatch_post: every member gets it, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted.";
+const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. To tell the whole team something (a decision, a change others build on, a step finished), post it with dispatch_post: every member gets it, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted. dispatch_context on a member gives its latest rounds (the ones since you last looked), so you can follow its work without asking.";
 
 /// The teams the calling session shares with others (`teams`).
 struct Mates {

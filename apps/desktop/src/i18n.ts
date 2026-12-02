@@ -547,7 +547,7 @@ const zh = {
   'welcome.teams.body': '把常一起协作的会话放在一起，它们互发消息会直接送达，不再逐条让你审核。Dispatch 会按你最近的工作推荐，你确认之后才会建。',
   'welcome.teams.go': '查看团队',
   'teams.title': '团队',
-  'teams.lead': '把常一起协作的会话放进一个团队。成员之间互发消息会直接送达，不再逐条让你审核；它们要找谁发消息时，也会先找到彼此。',
+  'teams.lead': '把常一起协作的会话放进一个团队。成员之间互发消息会直接送达，不再逐条让你审核；能看到彼此最近几轮对话；要找谁发消息时，也会先找到彼此。',
   'teams.new': '新建团队',
   'teams.empty.title': '还没有团队',
   'teams.empty.body': '团队是你放在一起的几个会话，可以在不同的电脑上。放进同一个团队，就是允许它们互发消息时不再逐条问你。',
@@ -562,7 +562,7 @@ const zh = {
   'teams.add': '添加成员',
   'teams.add.pick': '选择会话',
   'teams.add.go': '添加到团队',
-  'teams.add.trust': '添加后，新成员和团队里其他所有成员互发消息会直接送达，不再逐条让你审核。',
+  'teams.add.trust': '添加后，新成员和团队里其他所有成员互发消息会直接送达，不再逐条让你审核，也能读到彼此最近几轮对话。',
   'teams.remove': '移出团队',
   'teams.rename': '改名',
   'teams.delete': '解散团队',
@@ -601,7 +601,7 @@ const zh = {
   'teams.create.pick': '选择成员（至少两个）',
   'teams.create.search': '搜索会话',
   'teams.create.none': '没有匹配的会话',
-  'teams.create.trust': '团队成员互发消息会直接送达，不再弹出审核窗口让你逐条确认。你随时可以移出成员或解散团队。',
+  'teams.create.trust': '团队成员互发消息会直接送达，不再弹出审核窗口让你逐条确认；成员也能读到彼此最近几轮对话（设为「不分享」的会话除外）。你随时可以移出成员或解散团队。',
   'teams.create.go': '创建团队',
 }
 
@@ -1148,7 +1148,7 @@ const en: Record<Key, string> = {
   'welcome.teams.body': 'put sessions that work together into one; they message each other directly, without per-message review. Dispatch suggests teams from your recent work and creates one only when you confirm.',
   'welcome.teams.go': 'Open Teams',
   'teams.title': 'Teams',
-  'teams.lead': 'Put sessions that work together into a team. Members message each other directly, without per-message review, and find each other first when looking for a recipient.',
+  'teams.lead': 'Put sessions that work together into a team. Members message each other directly, without per-message review, can read each other\'s latest rounds, and find each other first when looking for a recipient.',
   'teams.new': 'New team',
   'teams.empty.title': 'No teams yet',
   'teams.empty.body': 'A team is a set of sessions you put together, on one machine or several. Putting sessions in one team lets them message each other without asking you each time.',
@@ -1163,7 +1163,7 @@ const en: Record<Key, string> = {
   'teams.add': 'Add member',
   'teams.add.pick': 'Choose sessions',
   'teams.add.go': 'Add to team',
-  'teams.add.trust': 'Once added, new members and every other member message each other directly, without per-message review.',
+  'teams.add.trust': 'Once added, new members and every other member message each other directly, without per-message review, and can read each other\'s latest rounds.',
   'teams.remove': 'Remove from team',
   'teams.rename': 'Rename',
   'teams.delete': 'Disband team',
@@ -1202,7 +1202,7 @@ const en: Record<Key, string> = {
   'teams.create.pick': 'Choose members (at least two)',
   'teams.create.search': 'Search sessions',
   'teams.create.none': 'No matching sessions',
-  'teams.create.trust': 'Team members message each other directly, without the review window asking you about each message. You can remove a member or disband the team at any time.',
+  'teams.create.trust': 'Team members message each other directly, without the review window asking you about each message, and can read each other\'s latest rounds (except a session set to share nothing). You can remove a member or disband the team at any time.',
   'teams.create.go': 'Create team',
 }
 

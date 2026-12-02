@@ -14,6 +14,11 @@
 //! A search looks in the title, the folder and what the session was asked lately whatever the
 //! level: it says that a session matched and in which of them, never what it found there. The
 //! lines themselves (`lately`) are in a list of candidates only from `asks` up.
+//!
+//! A session in a team with the reader shares its latest rounds with it, whatever its level,
+//! unless that level is `none`: putting sessions in a team is the user letting them follow each
+//! other's work. A member reads a teammate's rounds once: `context_for` hands over only the
+//! rounds newer than the last ones it read (`team-reads.json`), unless it asks for all.
 
 use crate::model::{short_cwd, short_id, Session};
 use anyhow::{anyhow, Result};
@@ -166,14 +171,58 @@ pub fn list_for_agents(mut v: Value, key: &str) -> Value {
 
 /// What an agent may know of a session before writing to it, as its share setting allows.
 pub fn context(s: &Session) -> Value {
+    context_for(s, None, true)
+}
+
+/// Where a member's reading of its teammates' rounds is kept: `<reader> <target>` → the time of
+/// the newest round it was handed.
+fn reads_path() -> std::path::PathBuf {
+    crate::store::Store::open().root().join("team-reads.json")
+}
+
+fn reads() -> Map<String, Value> {
+    std::fs::read_to_string(reads_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn mark_read(pair: &str, at: &str) {
+    let mut r = reads();
+    r.insert(pair.to_string(), json!(at));
+    let path = reads_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, Value::Object(r).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// When a round last moved: its newest turn's time, as a comparable instant.
+fn round_at(r: &crate::transcript::Round) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    r.user.iter().chain(r.replies.iter()).filter_map(|t| t.at.as_deref()).filter_map(|a| chrono::DateTime::parse_from_rfc3339(a).ok()).max()
+}
+
+/// `context`, for `reader` (a member key: `teams::member_key`). A teammate of the reader shares
+/// its latest rounds unless it shares nothing; of those, only the ones newer than what this
+/// reader was last handed, unless `all`.
+pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
     let host = s.host.as_ref().map(|h| h.id.as_str());
-    let lvl = level(&s.id, host);
+    let own = level(&s.id, host);
+    let target = crate::teams::key_of(s);
+    let teams = match reader {
+        Some(r) if own != "none" => crate::teams::load().shared(r, &target),
+        _ => vec![],
+    };
+    let lvl = if teams.is_empty() { own } else { "rounds" };
     let contact = crate::contacts::for_session(&s.id, host);
     let name = match lvl {
         "none" | "basic" => shared_name(&s.id, lvl, s.name.as_deref(), contact.as_ref().map(|c| c.name.as_str())),
         _ => s.display_name(),
     };
     let mut v = json!({ "address": shared_address(&s.id, host), "name": name, "harness": s.harness.label(), "share": lvl });
+    if !teams.is_empty() {
+        v["team"] = json!(teams);
+    }
     if lvl == "none" {
         v["note"] = json!(crate::i18n::t("share.none_note"));
         return v;
@@ -200,10 +249,34 @@ pub fn context(s: &Session) -> Value {
     let asked: Vec<Value> = users[users.len().saturating_sub(ASKS)..].iter().map(|t| json!({ "at": t.at, "text": clip(&t.text), "via_dispatch": t.via_dispatch, "from": t.from_agent })).collect();
     v["questions"] = json!(asked);
     if lvl == "rounds" {
-        let rounds: Vec<Value> = crate::transcript::rounds(&turns, ROUNDS)
+        let latest = crate::transcript::rounds(&turns, ROUNDS);
+        // a teammate is handed each round once, unless it asks again for all of them
+        let pair = match reader {
+            Some(r) if !teams.is_empty() => Some(format!("{r} {target}")),
+            _ => None,
+        };
+        let since = match (&pair, all) {
+            (Some(p), false) => reads().get(p).and_then(|v| v.as_str()).and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()),
+            _ => None,
+        };
+        let fresh: Vec<&crate::transcript::Round> = latest.iter().filter(|r| match (since, round_at(r)) {
+            (Some(seen), Some(at)) => at > seen,
+            _ => true,
+        }).collect();
+        let rounds: Vec<Value> = fresh
             .iter()
-            .map(|r| json!({ "question": r.user.as_ref().map(|u| clip(&u.text)), "answer": clip(&r.replies.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n")) }))
+            .map(|r| json!({ "at": round_at(r).map(|a| a.to_rfc3339()), "question": r.user.as_ref().map(|u| clip(&u.text)), "answer": clip(&r.replies.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n")) }))
             .collect();
+        if let Some(p) = &pair {
+            if let Some(newest) = latest.iter().filter_map(round_at).max() {
+                mark_read(p, &newest.to_rfc3339());
+            }
+            if rounds.is_empty() && !latest.is_empty() {
+                v["note"] = json!(crate::i18n::t("share.team_nothing_new"));
+            } else if since.is_some() {
+                v["note"] = json!(crate::i18n::t("share.team_new_only"));
+            }
+        }
         v["rounds"] = json!(rounds);
     }
     v
@@ -330,6 +403,55 @@ mod tests {
                 assert_eq!(v["sessions"][0]["project"], "Calendar", "the name the user gave the project");
             }
         }
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A teammate reads a session's latest rounds whatever its level, each round once unless it
+    /// asks for all; a session that shares nothing shares nothing with its team either, and a
+    /// reader outside the team gets what anyone gets.
+    #[test]
+    fn a_teammate_reads_the_latest_rounds_once_and_never_from_one_that_shares_nothing() {
+        let dir = std::env::temp_dir().join(format!("dispatch-share-team-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("target.jsonl");
+        let round = |n: u32| {
+            format!(
+                "{}\n{}\n",
+                format!(r#"{{"type":"user","timestamp":"2026-12-02T10:0{n}:00Z","message":{{"role":"user","content":"QUESTION_{n}"}}}}"#),
+                format!(r#"{{"type":"assistant","timestamp":"2026-12-02T10:0{n}:30Z","message":{{"role":"assistant","content":[{{"type":"text","text":"ANSWER_{n}"}}]}}}}"#)
+            )
+        };
+        std::fs::write(&file, round(1) + &round(2)).unwrap();
+        let mut s = unnamed_session();
+        s.transcript = Some(file.to_string_lossy().to_string());
+        let reader = "|dddddddd-1111-4222-8333-444455556666";
+        let me = crate::teams::key_of(&s);
+        crate::teams::change(|b| b.create("Shop", vec![crate::teams::Member { key: reader.into(), name: "R".into() }, crate::teams::Member { key: me.clone(), name: "T".into() }])).unwrap();
+        let texts = |v: &Value| v["rounds"].as_array().map(|a| a.iter().map(|r| r["question"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default();
+
+        // anyone else: the default, no rounds
+        let other = context_for(&s, Some("|eeeeeeee-1111-4222-8333-444455556666"), false);
+        assert_eq!(other["share"], "basic");
+        assert!(other.get("rounds").is_none() && other.get("team").is_none());
+        assert_eq!(context(&s)["share"], "basic", "no reader: as before");
+
+        let first = context_for(&s, Some(reader), false);
+        assert_eq!(first["share"], "rounds");
+        assert_eq!(first["team"], json!(["Shop"]));
+        assert_eq!(texts(&first), ["QUESTION_1", "QUESTION_2"]);
+        let again = context_for(&s, Some(reader), false);
+        assert!(texts(&again).is_empty(), "nothing new: {again}");
+        assert!(again["note"].is_string());
+        std::fs::write(&file, round(1) + &round(2) + &round(3)).unwrap();
+        assert_eq!(texts(&context_for(&s, Some(reader), false)), ["QUESTION_3"], "only the new round");
+        assert_eq!(texts(&context_for(&s, Some(reader), true)), ["QUESTION_1", "QUESTION_2", "QUESTION_3"], "all of them when asked");
+
+        set_level(&s.id, None, "none").unwrap();
+        let none = context_for(&s, Some(reader), true);
+        assert_eq!(none["share"], "none");
+        assert!(none.get("rounds").is_none() && !none.to_string().contains("QUESTION"), "{none}");
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }
