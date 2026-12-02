@@ -171,8 +171,11 @@ Teams (sessions the user put together, which then write to each other without th
 window) are one book kept the same on paired machines. A book is taken only from a machine
 that is confirmed and may deliver everything (`all`): a newer book from it decides which of
 this machine's sessions skip review, so it is not taken from a machine trusted with less.
-Dispatch has no way yet to tell your own second machine from somebody else's that you paired
-and gave `all`; treat `all` as "this machine is mine".
+Dispatch is built for one person's machines: pairing a machine says it is yours, and there is
+no notion of a machine that belongs to someone else. Pair only machines that are yours. One
+that is confirmed and given `all` can change your teams, and so decide which sessions here
+write to each other unseen. Working with another person's agents would need its own kind of
+pairing, one that never grants this; it does not exist.
 
 What a paired machine can do is send letters, so each machine gets a receiving rule here:
 `all` (deliver), `contacts` (only to sessions in this machine's address book) or `ask` (each
