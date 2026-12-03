@@ -1047,7 +1047,9 @@ function plainReach(s: Session): { tone: 'ok' | 'auto' | 'wait' | 'you' | 'off';
   if (s.reach.level === 'now') return { tone: 'ok', title: t('reach2.nowTitle'), detail: t('reach2.now') }
   if (s.reach.level === 'none') return { tone: 'off', title: t('reach2.offTitle'), detail: s.reach.text }
   if (s.harness === 'Codex') return { tone: 'auto', title: t('reach2.autoTitle'), detail: t('reach2.codex') }
-  if (!s.running) return { tone: 'auto', title: t('reach2.autoTitle'), detail: s.desktop ? t('reach2.claudeDesktop') : t('reach2.claudeTerminal') }
+  // one the Claude app keeps starts no turn when opened there: someone has to type in it
+  if (!s.running && s.desktop) return { tone: 'you', title: t('reach2.typeTitle'), detail: t('reach2.claudeDesktop') }
+  if (!s.running) return { tone: 'auto', title: t('reach2.autoTitle'), detail: t('reach2.claudeTerminal') }
   if (s.status === 'busy' || s.status === 'running') return { tone: 'wait', title: t('reach2.turnTitle'), detail: t('reach2.turn') }
   return { tone: 'you', title: t('reach2.speakTitle'), detail: t('reach2.speak'), todo: t('reach2.speakTodo') }
 }

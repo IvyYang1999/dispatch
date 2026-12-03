@@ -125,13 +125,17 @@ const QUIET_SECS: u64 = 3;
 const REOPEN_SECS: u64 = 600;
 
 /// Why a waiting message needs the user, or None when the app takes care of it: the user took
-/// the session back from the app (`handed`), the setting says remind only (`ask`), opening
-/// failed (`failed`), it was opened and still has not taken the message (`stuck`), or there is
-/// no way to open it here (`manual`).
+/// the session back from the app (`handed`), someone has to type in it, since opening a Claude
+/// app session starts no turn (`type`), the setting says remind only (`ask`), opening failed
+/// (`failed`), it was opened and still has not taken the message (`stuck`), or there is no way
+/// to open it here (`manual`).
 fn needs_you(app: &AppHandle, mode: &str, w: &Value) -> Option<&'static str> {
     let sid = w["session"]["id"].as_str().unwrap_or("");
     if w["handed"] == true {
         return Some("handed");
+    }
+    if w["needs_turn"] == true {
+        return Some("type");
     }
     if mode != "auto" {
         return Some("ask");
@@ -1661,8 +1665,9 @@ fn start_wake_watcher(app: AppHandle) {
                     for w in &list {
                         let Some(sid) = w["session"]["id"].as_str() else { continue };
                         // once per message: a session opened for it that still did not take it is left to the user;
-                        // and never one the user took back
-                        if w["handed"] == true || w["woken"] == true || !seen.insert(sid.to_string()) {
+                        // never one the user took back; and never a Claude app session that is not running,
+                        // which opening only shows: it takes the message once someone types in it
+                        if w["handed"] == true || w["woken"] == true || w["needs_turn"] == true || !seen.insert(sid.to_string()) {
                             continue;
                         }
                         let tried = app.state::<Waits>().failed.lock().map(|f| f.contains(sid)).unwrap_or(false);
