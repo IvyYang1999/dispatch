@@ -1120,7 +1120,7 @@ mod tests {
 
         // the team book: one made from this machine's is kept, a member here is this machine's
         use crate::teams::{self, Member, Team};
-        let team = |updated: i64, lineage: Vec<i64>, name: &str| teams::Book { teams: vec![Team { id: "t-1".into(), name: name.into(), created: 1, members: vec![Member { key: format!("{}|aaa", me.id), name: "A".into() }, Member { key: "other|bbb".into(), name: "B".into() }] }], dismissed: vec![], updated, lineage };
+        let team = |updated: i64, lineage: Vec<i64>, name: &str| teams::Book { teams: vec![Team { id: "t-1".into(), name: name.into(), created: 1, members: vec![Member { key: format!("{}|aaa", me.id), name: "A".into() }, Member { key: "other|bbb".into(), name: "B".into() }], ..Default::default() }], dismissed: vec![], updated, lineage };
         let answer = take_teams("other", serde_json::to_value(team(300, vec![], "Shop")).unwrap()).unwrap();
         let kept = teams::load();
         assert_eq!((kept.updated, kept.teams[0].name.as_str()), (300, "Shop"));

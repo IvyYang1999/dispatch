@@ -39,8 +39,12 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    does not name you; it is what a sender reads when it looks for who handles
    something, and the user can change it in Dispatch. When it lists `teams`,
    those are the sessions the user put you together with: for that work,
-   write to a member at its `address` without searching. To tell the whole
-   team something (a decision, a change others build on, a step finished),
+   write to a member at its `address` without searching. A team's `about`
+   says what it is for, and its `brief` is what the user wants every member
+   to know (the goal, the conventions, who handles what): follow it in the
+   team's work, and look again when a channel post points you to it. To
+   tell the whole team something (a decision, a change others build on, a
+   step finished),
    post it to the team's channel with `dispatch_post` (without MCP,
    `dispatch post <team> "<text>" -m <member>`): every member gets it, and
    only the members you mention are woken; the others read it the next time

@@ -799,18 +799,67 @@ button.setup__head:hover { background: var(--row-hover); }
 .tconf__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tconf__n { flex: none; font-size: 11.5px; color: var(--text-faint); }
 .tconf__note { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; background: var(--working-soft); color: var(--text-strong); }
-.tchan { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px 16px; }
-.tchan__head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.tchan__title { flex: none; font-size: 12px; font-weight: 600; color: var(--text-strong); }
-.tchan__hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
-.tchan__empty { font-size: 12px; line-height: 1.5; color: var(--text-faint); }
-.tchan__older { align-self: flex-start; padding: 0; border: 0; background: none; font-size: 11.5px; color: var(--accent); cursor: pointer; }
-.tpost { display: flex; flex-direction: column; gap: 3px; padding-left: 10px; border-left: 2px solid var(--line); }
-.tpost__meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-.tpost__from { font-size: 12px; font-weight: 600; color: var(--text-strong); }
-.tpost__when { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .tpost__at { font-size: 11.5px; color: var(--accent); }
-.tpost .msg__text { font-size: 12.5px; line-height: 1.55; }
+
+/* the sidebar's teams, under Teams: each opens its page */
+.nav--sub { height: 26px; padding-left: 36px; font-size: 12.5px; font-weight: 400; }
+.nav--sub .nav__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav__n { flex: none; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+
+/* a team in the list on the teams screen */
+.trow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px 10px 16px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
+.trow:hover { background: var(--row-hover); }
+.trow__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.trow__line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.trow__about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text); }
+.trow__about[data-empty] { color: var(--text-faint); }
+.trow__faces { flex: none; display: flex; align-items: center; }
+.trow__go { flex: none; font-size: 16px; line-height: 1; color: var(--text-faint); }
+
+/* a team's page: a head, tabs, and the tab's own scrolling body */
+.tp { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tp > .notice { flex: none; margin: 10px var(--page-side) 0; }
+.tp__confirm { flex: none; padding-left: var(--page-side); padding-right: var(--page-side); }
+.tp__head { flex: none; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px var(--page-side) 0; }
+.tp__faces { flex: none; display: flex; align-items: center; }
+.tp__face { display: inline-flex; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
+.tp__face + .tp__face { margin-left: -6px; }
+.tp__face[data-off] { opacity: 0.45; }
+.tp__facemore { margin-left: 5px; font-size: 11.5px; color: var(--text-faint); }
+.tp__about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; color: var(--text); }
+.tp__about[data-empty] { color: var(--text-faint); }
+.tp__about:hover { color: var(--text-strong); }
+.tp__tabs { flex: none; display: flex; gap: 4px; padding: 10px var(--page-side); border-bottom: 1px solid var(--line); }
+.tp__feed { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 4px calc(var(--page-side) - 8px) 12px; }
+.tp__empty { margin: auto 0; padding: 24px 8px; text-align: center; font-size: 12.5px; line-height: 1.6; color: var(--text-faint); }
+.tp__local { margin-top: 10px; padding: 0 8px; font-size: 11.5px; line-height: 1.5; color: var(--text-faint); }
+.tp__compose { flex: none; margin-top: 0; padding: 10px var(--page-side) 12px; border-top: 1px solid var(--line); }
+.tp__foot { flex: none; padding: 10px var(--page-side) 12px; border-top: 1px solid var(--line); }
+.tp__body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px var(--page-side) 20px; }
+.tp__body > * { flex: none; }
+.tp__row { display: flex; gap: 6px; }
+.tp__form { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+.tp__brief { min-height: 168px; font-size: 12.5px; }
+.tp__hint { font-size: 11.5px; line-height: 1.5; color: var(--text-faint); }
+.tp__savebar { display: flex; align-items: center; gap: 8px; }
+.tp__saved { font-size: 11.5px; color: var(--text); }
+.tp__saved[data-err] { color: var(--failed); }
+
+/* one message in a team's activity */
+.tact { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border-radius: 8px; cursor: pointer; outline: 0; }
+.tact:hover, .tact:focus-visible { background: var(--row-hover); }
+.tact > .avatar, .tact > .avatar-wrap { flex: none; margin-top: 1px; }
+.tact__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.tact__meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.tact__from { font-size: 12.5px; font-weight: 600; color: var(--text-strong); }
+.tact__to { min-width: 0; font-size: 12px; color: var(--text); }
+.tact__tag { align-self: center; height: 17px; padding: 0 6px; border-radius: 4px; display: inline-flex; align-items: center; font-size: 11px; color: var(--text); background: var(--tag); }
+.tact__tag[data-kind='post'] { color: var(--accent); background: var(--accent-soft); }
+.tact__when { margin-left: auto; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.tact .msg__text { font-size: 12.5px; line-height: 1.55; }
+.tmember__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tmember__main .tmember__who { flex: none; }
+.tmember__lately { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
 .tchan__compose { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
 .tchan__input { min-height: 52px; font-size: 12.5px; }
 .tchan__bar { display: flex; align-items: center; gap: 6px; min-width: 0; }

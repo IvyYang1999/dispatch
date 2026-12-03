@@ -216,13 +216,9 @@ pub fn posts(store: &Store, team: Option<&str>, limit: usize, me: Option<&str>) 
         .map(|d| {
             let copies = &by[d];
             let first = &copies[0];
-            let from = match &first.from_host_name {
-                Some(h) if !crate::send::is_person(&first.from) => format!("{h}/{}", first.from_name),
-                _ => first.from_name.clone(),
-            };
             json!({
                 "dispatch_id": d,
-                "from": from,
+                "from": sender(first),
                 "from_id": first.from,
                 "by_user": crate::send::is_person(&first.from),
                 "created": first.created,
@@ -232,7 +228,86 @@ pub fn posts(store: &Store, team: Option<&str>, limit: usize, me: Option<&str>) 
             })
         })
         .collect();
-    Ok(json!({ "team": { "id": team.id, "name": team.name }, "count": list.len(), "posts": list, "note": t("channel.posts_note") }))
+    Ok(json!({ "team": team_json(&team), "count": list.len(), "posts": list, "note": t("channel.posts_note") }))
+}
+
+/// A team as a channel answer names it: its introduction and brief go with it, for a member
+/// that has not read them yet.
+fn team_json(team: &Team) -> Value {
+    let mut v = json!({ "id": team.id, "name": team.name });
+    if !team.about.is_empty() {
+        v["about"] = json!(team.about);
+    }
+    if !team.brief.is_empty() {
+        v["brief"] = json!(team.brief);
+    }
+    v
+}
+
+/// The name a letter's sender goes by, with its machine when it is another one.
+fn sender(l: &store::Letter) -> String {
+    match &l.from_host_name {
+        Some(h) if !crate::send::is_person(&l.from) => format!("{h}/{}", l.from_name),
+        _ => l.from_name.clone(),
+    }
+}
+
+/// What went on in a team, as far as this machine holds it, oldest first: the posts to its
+/// channel, and the messages its members sent one another (replies included). One entry per
+/// message sent, however many copies it had; `dispatch_id` opens its conversation.
+pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
+    let book = crate::teams::load();
+    let team = book.team(team_id).ok_or_else(|| anyhow!("no such team: {team_id}"))?.clone();
+    let keys: std::collections::HashSet<&str> = team.members.iter().map(|m| m.key.as_str()).collect();
+    let from_key = |l: &store::Letter| crate::teams::member_key(l.from_host.as_deref(), &l.from);
+    let to_key = |l: &store::Letter| crate::teams::member_key(l.to_host.as_deref(), &l.to);
+    let mut letters: Vec<store::Letter> = store
+        .list(None, false)?
+        .into_iter()
+        .filter(|l| l.status != store::REVIEW)
+        .filter(|l| match &l.channel {
+            Some(c) => c.team == team.id,
+            None => {
+                let (a, b) = (from_key(l), to_key(l));
+                a != b && keys.contains(a.as_str()) && keys.contains(b.as_str())
+            }
+        })
+        .collect();
+    letters.sort_by(|a, b| a.created.cmp(&b.created).then(a.path.cmp(&b.path)));
+    // the copies of one message: same conversation, same sender, same words
+    let mut order: Vec<(String, String, String)> = vec![];
+    let mut by: std::collections::HashMap<(String, String, String), Vec<store::Letter>> = std::collections::HashMap::new();
+    for l in letters {
+        let k = (l.dispatch_id.clone(), from_key(&l), l.body.clone());
+        if !by.contains_key(&k) {
+            order.push(k.clone());
+        }
+        by.entry(k).or_default().push(l);
+    }
+    // a conversation's first message is the one that opened it; later ones answer it
+    let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let entries: Vec<Value> = order
+        .iter()
+        .map(|k| {
+            let copies = &by[k];
+            let first = &copies[0];
+            let reply = !opened.insert(k.0.clone());
+            json!({
+                "dispatch_id": first.dispatch_id,
+                "kind": if first.channel.is_some() { "post" } else { "message" },
+                "reply": reply,
+                "from": sender(first),
+                "from_key": (!crate::send::is_person(&first.from)).then(|| from_key(first)),
+                "by_user": crate::send::is_person(&first.from),
+                "created": first.created,
+                "body": first.body,
+                "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
+                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "kind": l.status })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let skip = entries.len().saturating_sub(limit.max(1));
+    Ok(json!({ "team": team_json(&team), "count": entries.len(), "entries": entries[skip..] }))
 }
 
 #[cfg(test)]
@@ -240,7 +315,7 @@ mod tests {
     use super::*;
 
     fn team(name: &str, keys: &[&str]) -> Team {
-        Team { id: format!("t-{name}"), name: name.into(), members: keys.iter().map(|k| Member { key: k.to_string(), name: format!("m{k}") }).collect(), created: 1 }
+        Team { id: format!("t-{name}"), name: name.into(), members: keys.iter().map(|k| Member { key: k.to_string(), name: format!("m{k}") }).collect(), created: 1, ..Default::default() }
     }
 
     #[test]
@@ -257,6 +332,48 @@ mod tests {
         assert!(e.contains("not a member"), "a team it is not in: {e}");
         assert!(pick(&book, None, Some("|z")).is_err(), "in no team");
         assert_eq!(pick(&book, Some("Ops"), None).unwrap().name, "Ops", "the user may post to any team");
+    }
+
+    #[test]
+    fn a_teams_activity_is_its_posts_and_what_its_members_wrote_each_other() {
+        let dir = std::env::temp_dir().join(format!("dispatch-team-activity-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open();
+        // a and c here, b on a paired machine; d is in no team
+        let (a, b, c, d) = ("aaaa1111-0000-4000-8000-000000000001", "bbbb2222-0000-4000-8000-000000000002", "cccc3333-0000-4000-8000-000000000003", "dddd4444-0000-4000-8000-000000000004");
+        let id = crate::teams::change(|bk| bk.create("Shop", vec![Member { key: format!("|{a}"), name: "A".into() }, Member { key: format!("p1|{b}"), name: "B".into() }, Member { key: format!("|{c}"), name: "C".into() }])).unwrap();
+        crate::teams::change(|bk| bk.describe(&id, "The shop", "Ship on Fridays.")).unwrap();
+        let mut n = 0;
+        let mut put = |dispatch: &str, from: &str, to: &str, created: &str, body: &str, extra: &str| {
+            n += 1;
+            let mut l = crate::store::parse(&format!("---\nid: l{n}\ndispatch_id: {dispatch}\nfrom: {from}\nfrom_name: {from}\nto: {to}\nto_name: {to}\nurgency: 普通\nstatus: 已送达\ncreated: {created}\n{extra}---\n{body}\n")).unwrap();
+            store.write_letter(&mut l).unwrap();
+        };
+        // a writes to b (on the other machine), b answers in the same conversation
+        put("d1", a, b, "2026-12-03 10:00", "API moved to v2", "to_host: p1\nto_host_name: mini\n");
+        put("d1", b, a, "2026-12-03 10:05", "noted", "from_host: p1\nfrom_host_name: mini\n");
+        // the user posts to the channel: a copy each for a, b and c
+        let ch = format!("channel: {}\n", serde_json::to_string(&Channel { team: id.clone(), name: "Shop".into(), mentions: vec!["C".into()] }).unwrap());
+        for to in [a, c] {
+            put("d2", "app", to, "2026-12-03 11:00", "freeze on Friday", &ch);
+        }
+        // not the team's: a member and an outsider, the user and a member, a session and itself
+        put("d3", a, d, "2026-12-03 12:00", "outside", "");
+        put("d4", "app", c, "2026-12-03 12:01", "from the user", "");
+        put("d5", c, c, "2026-12-03 12:02", "to myself", "");
+
+        let v = activity(&store, &id, 50).unwrap();
+        let rows: Vec<(String, String, bool, usize)> = v["entries"].as_array().unwrap().iter().map(|e| (e["kind"].as_str().unwrap().to_string(), e["body"].as_str().unwrap().to_string(), e["reply"].as_bool().unwrap(), e["to"].as_array().unwrap().len())).collect();
+        assert_eq!(rows, vec![("message".into(), "API moved to v2".into(), false, 1), ("message".into(), "noted".into(), true, 1), ("post".into(), "freeze on Friday".into(), false, 2)]);
+        assert_eq!(v["entries"][1]["from"], format!("mini/{b}"), "with its machine");
+        assert_eq!(v["entries"][2]["by_user"], true);
+        assert_eq!(v["entries"][2]["named"], json!(["C"]));
+        assert_eq!((v["team"]["about"].as_str(), v["team"]["brief"].as_str()), (Some("The shop"), Some("Ship on Fridays.")));
+        assert_eq!(activity(&store, &id, 1).unwrap()["entries"].as_array().unwrap().len(), 1, "the latest only");
+        assert!(activity(&store, "t-none", 5).is_err());
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

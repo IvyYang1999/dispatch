@@ -374,7 +374,36 @@ export interface Team {
   id: string
   name: string
   created: number
+  /** One line on what it is for; empty until the user writes one. */
+  about?: string
+  /** What every member should know; members are given it with their teams. */
+  brief?: string
   members: TeamMember[]
+}
+/** A team as the sidebar lists it. */
+export interface TeamItem {
+  id: string
+  name: string
+  n: number
+}
+/** One message in a team's activity: a channel post, or one member writing another. */
+export interface TeamEntry {
+  dispatch_id: string
+  kind: 'post' | 'message'
+  /** It answers an earlier message in the same conversation. */
+  reply: boolean
+  from: string
+  from_key: string | null
+  by_user: boolean
+  created: string
+  body: string
+  named: string[]
+  to: { name: string; status: string; kind: string }[]
+}
+export interface TeamActivity {
+  team: { id: string; name: string; about?: string; brief?: string }
+  count: number
+  entries: TeamEntry[]
 }
 /** A team Dispatch thinks fits; nothing is made until the user says so. */
 export interface TeamSuggestion {
@@ -435,7 +464,7 @@ export interface OpenResult {
 }
 
 export const api = {
-  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[]; team_conflicts?: number }>('sessions', { runningOnly }),
+  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[]; team_conflicts?: number; teams?: TeamItem[] }>('sessions', { runningOnly }),
   projectOrder: (ids: string[]) => invoke<void>('project_order', { ids }),
   projectMove: (host: string, id: string, target: string, name?: string) => invoke<{ group: string; folder: string | null; behind: number }>('project_move', { host, id, target, name: name ?? null }),
   projectFolder: (folder: string, target: string) => invoke<string>('project_folder', { folder, target }),
@@ -512,6 +541,8 @@ export const api = {
   teamsView: () => invoke<TeamsView>('teams_view'),
   teamCreate: (name: string, members: { key: string; name: string }[]) => invoke<string>('team_create', { name, members }),
   teamRename: (id: string, name: string) => invoke<void>('team_rename', { id, name }),
+  teamDescribe: (id: string, about: string, brief: string) => invoke<void>('team_describe', { id, about, brief }),
+  teamActivity: (team: string, limit?: number) => invoke<TeamActivity>('team_activity', { team, limit: limit ?? null }),
   teamDelete: (id: string) => invoke<void>('team_delete', { id }),
   teamAdd: (id: string, member: { key: string; name: string }) => invoke<void>('team_add', { id, member }),
   teamRemove: (id: string, key: string) => invoke<void>('team_remove', { id, key }),

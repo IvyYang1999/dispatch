@@ -122,7 +122,7 @@ fn bare_caller(c: &Caller) -> Session {
 }
 
 /// What `whoami` tells a session the user put in a team.
-const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. To tell the whole team something (a decision, a change others build on, a step finished), post it with dispatch_post: every member gets it, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted. dispatch_context on a member gives its latest rounds (the ones since you last looked), so you can follow its work without asking.";
+const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. A team's `about` says what it is for, and its `brief` is what the user wants every member to know (the goal, the conventions, who handles what): follow it in the team's work. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. To tell the whole team something (a decision, a change others build on, a step finished), post it with dispatch_post: every member gets it, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted. dispatch_context on a member gives its latest rounds (the ones since you last looked), so you can follow its work without asking.";
 
 /// The teams the calling session shares with others (`teams`).
 struct Mates {
@@ -199,7 +199,19 @@ fn teams_with(book: &crate::teams::Book, me: &str, all: &[Session], view: &crate
             },
         }
     };
-    book.of(me).iter().map(|t| json!({ "name": t.name, "members": t.members.iter().filter(|m| m.key != me).map(&mate).collect::<Vec<_>>() })).collect()
+    book.of(me)
+        .iter()
+        .map(|t| {
+            let mut v = json!({ "name": t.name, "members": t.members.iter().filter(|m| m.key != me).map(&mate).collect::<Vec<_>>() });
+            if !t.about.is_empty() {
+                v["about"] = json!(t.about);
+            }
+            if !t.brief.is_empty() {
+                v["brief"] = json!(t.brief);
+            }
+            v
+        })
+        .collect()
 }
 
 /// The teams the user made and the ones worth proposing, as the app shows them. A member
@@ -213,6 +225,7 @@ pub fn teams() -> Value {
     let filing = crate::projects::load();
     let all = discover::sessions();
     let peers = crate::peer::peers().unwrap_or_default();
+    let now = crate::model::now_ms();
     let member = |m: &crate::teams::Member| {
         let (host, _) = crate::teams::parts(&m.key);
         let peer = host.and_then(|h| peers.iter().find(|p| p.id == h));
@@ -227,11 +240,18 @@ pub fn teams() -> Value {
         let session = found.map(|s| {
             let mut v = session_json_with(&s, hook_on, &view);
             v["group"] = json!(filing.group_of(&s));
+            // what it was asked lately, for the team page: one of this machine's, active lately
+            if crate::lately::readable(&s, now) {
+                let lines = crate::lately::shown(&s);
+                if !lines.is_empty() {
+                    v["lately"] = json!(lines);
+                }
+            }
             v
         });
         json!({ "key": m.key, "name": name, "state": state, "machine": peer.map(|p| p.name.clone()), "session": session })
     };
-    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
     // which repository a session works in: read here for this machine's, as told for another's
     let repo = |s: &Session| match &s.host {
         None => s.cwd.as_deref().and_then(crate::repo::digest),
@@ -242,10 +262,11 @@ pub fn teams() -> Value {
     let conflicts: Vec<Value> = crate::teams::conflicts()
         .iter()
         .map(|c| {
-            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
             json!({ "peer": c.peer, "machine": peers.iter().find(|p| p.id == c.peer).map(|p| p.name.clone()).unwrap_or_else(|| c.peer.clone()), "at": c.at, "mine_updated": book.updated, "theirs_updated": c.theirs.updated, "theirs": theirs })
         })
         .collect();
+    crate::lately::flush();
     json!({ "teams": teams, "suggestions": suggestions, "conflicts": conflicts })
 }
 
