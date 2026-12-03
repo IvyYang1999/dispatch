@@ -38,7 +38,7 @@ pub struct Member {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Team {
     pub id: String,
     pub name: String,
@@ -47,6 +47,17 @@ pub struct Team {
     /// When the user made it (ms since 1970).
     #[serde(default)]
     pub created: i64,
+    /// One line on what the team is for, as the user put it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// What the user wants every member to know (the goal, the conventions, who handles what).
+    /// Each member is given it with its teams (`dispatch_whoami`) and with the channel.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brief: String,
+    /// What a newer version keeps about a team, kept as it is: a machine that does not know it
+    /// yet hands it on unchanged instead of dropping it.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,6 +93,10 @@ fn trimmed(mut v: Vec<i64>) -> Vec<i64> {
 /// A team has at most this many members, and a name at most this long.
 pub const MEMBERS_MAX: usize = 50;
 pub const NAME_MAX: usize = 60;
+/// The longest introduction, in characters: one line.
+pub const ABOUT_MAX: usize = 200;
+/// The longest brief, in characters: every member reads it, so it stays a page.
+pub const BRIEF_MAX: usize = 4000;
 
 pub fn member_key(host: Option<&str>, id: &str) -> String {
     format!("{}|{}", host.unwrap_or(""), id.trim().to_lowercase())
@@ -155,8 +170,22 @@ impl Book {
             return Err(anyhow!("a team has at most {MEMBERS_MAX} members"));
         }
         let id = format!("t-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-        self.teams.push(Team { id: id.clone(), name, members: list, created: crate::model::now_ms() });
+        self.teams.push(Team { id: id.clone(), name, members: list, created: crate::model::now_ms(), ..Default::default() });
         Ok(id)
+    }
+
+    /// Set what a team is for (`about`, one line) and what every member should know (`brief`).
+    /// Empty clears either.
+    pub fn describe(&mut self, id: &str, about: &str, brief: &str) -> Result<()> {
+        let about: String = about.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(ABOUT_MAX).collect();
+        let brief = brief.trim();
+        if brief.chars().count() > BRIEF_MAX {
+            return Err(anyhow!("a team's brief has at most {BRIEF_MAX} characters"));
+        }
+        let team = self.team_mut(id)?;
+        team.about = about;
+        team.brief = brief.to_string();
+        Ok(())
     }
 
     fn team_mut(&mut self, id: &str) -> Result<&mut Team> {
@@ -249,7 +278,7 @@ fn rehosted(book: &Book, f: impl Fn(&str) -> String) -> Book {
         None => key.to_string(),
     };
     Book {
-        teams: book.teams.iter().map(|t| Team { id: t.id.clone(), name: t.name.clone(), created: t.created, members: t.members.iter().map(|m| Member { key: rehost(&m.key), name: m.name.clone() }).collect() }).collect(),
+        teams: book.teams.iter().map(|t| Team { members: t.members.iter().map(|m| Member { key: rehost(&m.key), name: m.name.clone() }).collect(), ..t.clone() }).collect(),
         // a suggestion is known by a repository or a project, which name no machine, or by
         // one machine's folder (`Suggestion::key`)
         dismissed: book.dismissed.iter().map(|k| match k.strip_prefix("folder:") { Some(rest) => format!("folder:{}", rehost(rest)), None => k.clone() }).collect(),
@@ -584,12 +613,36 @@ mod tests {
         assert_eq!(from_wire(&to_wire(&there, "mini"), "air"), here, "and back");
     }
 
+    #[test]
+    fn a_team_says_what_it_is_for_and_keeps_what_a_newer_version_wrote() {
+        let mut book = Book::default();
+        let id = book.create("Shop", vec![member("|a"), member("mini|b")]).unwrap();
+        book.describe(&id, "  The shop's\nweb and API  ", "  Ship on Fridays.\nAsk Docs before renaming.  ").unwrap();
+        let t = book.team(&id).unwrap().clone();
+        assert_eq!(t.about, "The shop's web and API", "one line");
+        assert_eq!(t.brief, "Ship on Fridays.\nAsk Docs before renaming.", "lines kept, ends trimmed");
+        assert!(book.describe(&id, "", &"x".repeat(BRIEF_MAX + 1)).is_err(), "a brief is a page at most");
+        assert!(book.describe("t-none", "x", "").is_err());
+        // it goes to the other machine with the team
+        let there = from_wire(&to_wire(&book, "air"), "mini");
+        assert_eq!((there.teams[0].about.as_str(), there.teams[0].brief.as_str()), (t.about.as_str(), t.brief.as_str()));
+        // a team with neither writes neither
+        let plain = serde_json::to_string(&Team { id: "t-1".into(), name: "x".into(), ..Default::default() }).unwrap();
+        assert!(!plain.contains("about") && !plain.contains("brief"), "{plain}");
+        // what a newer version keeps about a team is saved and handed on as it is
+        let newer = r#"{"teams":[{"id":"t-1","name":"Shop","members":[],"created":1,"folders":{"|":"/code/shop"}}],"updated":5}"#;
+        let read: Book = serde_json::from_str(newer).unwrap();
+        assert_eq!(read.teams[0].rest["folders"]["|"], "/code/shop");
+        let again: Book = serde_json::from_str(&serde_json::to_string(&from_wire(&to_wire(&read, "air"), "mini")).unwrap()).unwrap();
+        assert_eq!(again.teams[0].rest, read.teams[0].rest);
+    }
+
     /// Two machines' books: one replaces the other only when it was made from it. Changed on
     /// both while apart, neither is replaced until the user picks, and after that both agree.
     #[test]
     fn a_book_replaces_another_only_when_made_from_it() {
         let book = |updated: i64, lineage: Vec<i64>, names: &[&str]| Book {
-            teams: names.iter().map(|n| Team { id: format!("t-{n}"), name: n.to_string(), created: 1, members: vec![member("|a"), member("m|b")] }).collect(),
+            teams: names.iter().map(|n| Team { id: format!("t-{n}"), name: n.to_string(), created: 1, members: vec![member("|a"), member("m|b")], ..Default::default() }).collect(),
             dismissed: vec![],
             updated,
             lineage,

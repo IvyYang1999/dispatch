@@ -363,7 +363,10 @@ fn run() -> Result<i32> {
                     println!("{}", t("cli.teams_none"));
                 }
                 for team in teams {
-                    println!("{}", team["name"].as_str().unwrap_or(""));
+                    match team["about"].as_str().filter(|a| !a.is_empty()) {
+                        Some(about) => println!("{}  · {about}", team["name"].as_str().unwrap_or("")),
+                        None => println!("{}", team["name"].as_str().unwrap_or("")),
+                    }
                     for m in team["members"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                         let s = &m["session"];
                         let mark = if s["running"].as_bool().unwrap_or(false) { "●" } else { "○" };

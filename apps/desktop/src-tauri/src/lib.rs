@@ -302,6 +302,8 @@ async fn sessions(running_only: bool) -> Result<Value, String> {
         let mut v = ops::sessions(running_only);
         // for the mark on Teams: two machines' teams changed apart, waiting for the user
         v["team_conflicts"] = json!(dispatch_core::teams::conflicts().len());
+        // for the sidebar: each team, to open its page
+        v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": t.members.len() })).collect::<Vec<_>>());
         Ok(v)
     })
     .await
@@ -1094,6 +1096,22 @@ async fn team_rename(app: AppHandle, id: String, name: String) -> Result<(), Str
     let r = blocking(move || dispatch_core::teams::change(|b| b.rename(&id, &name)).map_err(err)).await;
     share_teams(&app);
     r
+}
+
+/// What a team is for (one line) and what every member should know. Members are given both
+/// with their teams.
+#[tauri::command]
+async fn team_describe(app: AppHandle, id: String, about: String, brief: String) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::teams::change(|b| b.describe(&id, &about, &brief)).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+/// What went on in a team that this machine holds: its channel posts and what its members
+/// wrote one another, oldest first.
+#[tauri::command]
+async fn team_activity(team: String, limit: Option<usize>) -> Result<Value, String> {
+    blocking(move || dispatch_core::channel::activity(&Store::open(), &team, limit.unwrap_or(60)).map_err(err)).await
 }
 
 /// Undo a team: its sessions stay, and are asked about again when they write to each other.
@@ -1893,7 +1911,7 @@ pub fn run() {
         .manage(Updates::default())
         .manage(cli_sync::State::default())
         .invoke_handler(tauri::generate_handler![
-            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
+            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
             peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, share_set

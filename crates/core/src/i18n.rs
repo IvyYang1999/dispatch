@@ -362,12 +362,12 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "channel.posts_note" => ("这台电脑上有的频道消息，旧的在前。", "The channel posts this machine holds, oldest first."),
         // a post to a team's channel: every member got it; only the named ones were woken
         "send.channel_named" => (
-            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，并点名了你。要让全队都看到你的回应，就发到频道（dispatch_post，或 `{cmd} post \"{team}\" \"<内容>\"`）；回复只回给发的人。",
-            "[Team \"{team}\" channel] This went to every member of the team, and it names you. To answer so the whole team sees it, post to the channel (dispatch_post, or `{cmd} post \"{team}\" \"<text>\"`); a reply goes to the sender only.",
+            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，并点名了你。要让全队都看到你的回应，就发到频道（dispatch_post，或 `{cmd} post \"{team}\" \"<内容>\"`）；回复只回给发的人。团队的介绍和说明在 dispatch_whoami 的 teams 里。",
+            "[Team \"{team}\" channel] This went to every member of the team, and it names you. To answer so the whole team sees it, post to the channel (dispatch_post, or `{cmd} post \"{team}\" \"<text>\"`); a reply goes to the sender only. The team's introduction and brief are under teams in dispatch_whoami.",
         ),
         "send.channel_quiet" => (
-            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，没有点名你，所以没有叫醒你。看一下就好：和你手头的事有关再处理，不用回复确认。",
-            "[Team \"{team}\" channel] This went to every member of the team. It does not name you, so it did not wake you. Read it; act on it only if it bears on your work, and do not reply just to acknowledge it.",
+            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，没有点名你，所以没有叫醒你。看一下就好：和你手头的事有关再处理，不用回复确认。团队的介绍和说明在 dispatch_whoami 的 teams 里。",
+            "[Team \"{team}\" channel] This went to every member of the team. It does not name you, so it did not wake you. Read it; act on it only if it bears on your work, and do not reply just to acknowledge it. The team's introduction and brief are under teams in dispatch_whoami.",
         ),
         "send.mark_none" => (
             "〔未经用户审核〕用户没有看过这条消息：发消息的电脑没有开启发送前审核。",

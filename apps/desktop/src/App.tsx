@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type ChannelPost, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamConflict, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
-type Screen = 'feed' | 'agents' | 'teams' | 'compose' | 'settings' | 'session'
+type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
 
 const kindText = (k: Kind) => t(`kind.${k}` as const)
 
@@ -2290,11 +2290,13 @@ function TeamSheet({ what, onClose }: { what: TeamSheetFor; onClose: () => void 
   )
 }
 
-/** One member of a team. A session that is gone stays listed, faint, until the user removes it. */
+/** One member of a team. A session that is gone stays listed, faint, until the user removes it.
+ *  Under its name, the last thing it was asked, when this machine has its record. */
 function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; onRemove: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
   const s = m.session
   const name = s?.name ?? m.name
   const off = m.state === 'gone' ? t('teams.state.gone') : m.state === 'away' ? t('teams.state.away', { machine: m.machine ?? '' }) : m.state === 'unpaired' ? t('teams.state.unpaired') : ''
+  const lately = s?.lately?.[s.lately.length - 1]
   return (
     <div
       className="tmember"
@@ -2307,10 +2309,13 @@ function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; 
       }}
     >
       <Avatar name={name} look={s?.avatar} appName={s?.app_name} />
-      <span className="tmember__who">
-        <span className="tmember__name">{plain(name)}</span>
-        {s && <HarnessMark harness={s.harness} size={14} />}
-        {m.machine && m.state !== 'away' && <span className="tmember__host">{m.machine}</span>}
+      <span className="tmember__main">
+        <span className="tmember__who">
+          <span className="tmember__name">{plain(name)}</span>
+          {s && <HarnessMark harness={s.harness} size={14} />}
+          {m.machine && m.state !== 'away' && <span className="tmember__host">{m.machine}</span>}
+        </span>
+        {lately && <span className="tmember__lately" title={lately}>{t('teams.members.lately', { text: lately })}</span>}
       </span>
       {s ? (
         <span className="line__presence" data-presence={s.running ? (s.status ?? 'idle') : 'offline'} title={s.running ? undefined : t('presence.offlineTip')}>
@@ -2333,28 +2338,14 @@ function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; 
   )
 }
 
-/** A team's channel: what was posted to every member, oldest first, and a box to post as the
- *  user. The members a post names are woken; the others read it the next time they speak. */
-function TeamChannel({ team }: { team: Team }) {
+/** The box to post to a team's channel as the user. The members a post names are woken; the
+ *  others read it the next time they speak. */
+function TeamComposer({ team, onPosted }: { team: Team; onPosted: () => void }) {
   const lang = useLang()
-  const [posts, setPosts] = useState<ChannelPost[] | null>(null)
-  const [all, setAll] = useState(false)
   const [text, setText] = useState('')
   const [named, setNamed] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
-  const load = useCallback(() => {
-    api.teamChannel(team.id, 30).then((v) => setPosts(v.posts)).catch(() => setPosts([]))
-  }, [team.id])
-  useEffect(() => {
-    load()
-    const h = setInterval(load, 15000)
-    const un = listen('dispatch:changed', () => load())
-    return () => {
-      clearInterval(h)
-      un.then((f) => f())
-    }
-  }, [load])
   const join = (names: string[]) => names.join(lang === 'zh' ? '、' : ', ')
   const reachable = team.members.filter((m) => m.session)
   const post = async () => {
@@ -2366,108 +2357,361 @@ function TeamChannel({ team }: { team: Team }) {
       setText('')
       setNamed([])
       setNote(r.left_out.length ? t('teams.channel.leftOut', { list: join(r.left_out.map((x) => x.name)) }) : null)
-      load()
+      onPosted()
     } catch (e) {
       setNote(String(e))
     }
     setBusy(false)
   }
-  const SHOWN = 3
-  const shown = posts ? (all ? posts : posts.slice(-SHOWN)) : []
   return (
-    <div className="tchan">
-      <div className="tchan__head">
-        <span className="tchan__title">{t('teams.channel')}</span>
-        <span className="tchan__hint">{t('teams.channel.hint')}</span>
+    <div className="tchan__compose tp__compose">
+      <textarea
+        className="body tchan__input"
+        rows={2}
+        value={text}
+        placeholder={t('teams.channel.placeholder')}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault()
+            post()
+          }
+        }}
+      />
+      <div className="tchan__bar">
+        {reachable.length > 0 && <span className="tchan__label">{t('teams.channel.wake')}</span>}
+        <span className="tchan__chips">
+          {reachable.map((m) => {
+            const on = named.includes(m.key)
+            return (
+              <button key={m.key} className="tchan__chip" data-on={on || undefined} aria-pressed={on} onClick={() => setNamed(on ? named.filter((k) => k !== m.key) : [...named, m.key])}>
+                @{plain(m.session?.name ?? m.name)}
+              </button>
+            )
+          })}
+        </span>
+        <button className="btn btn--primary btn--small" disabled={!text.trim() || busy} onClick={post}>{t('teams.channel.post')}</button>
       </div>
-      {posts && posts.length > SHOWN && !all && (
-        <button className="tchan__older" onClick={() => setAll(true)}>{t('teams.channel.older', { n: posts.length - SHOWN })}</button>
-      )}
-      {posts && posts.length === 0 && <div className="tchan__empty">{t('teams.channel.empty')}</div>}
-      {shown.map((p) => (
-        <div key={p.dispatch_id} className="tpost">
-          <div className="tpost__meta">
-            <span className="tpost__from">{p.by_user ? t('teams.channel.you') : plain(p.from)}</span>
-            <span className="tpost__when">{when(p.created)}</span>
-            {p.named.map((n) => (
-              <span key={n} className="tpost__at">@{plain(n)}</span>
-            ))}
-          </div>
-          <Clamp text={p.body} />
-        </div>
-      ))}
-      <div className="tchan__compose">
-        <textarea
-          className="body tchan__input"
-          rows={2}
-          value={text}
-          placeholder={t('teams.channel.placeholder')}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault()
-              post()
-            }
-          }}
-        />
-        <div className="tchan__bar">
-          {reachable.length > 0 && <span className="tchan__label">{t('teams.channel.wake')}</span>}
-          <span className="tchan__chips">
-            {reachable.map((m) => {
-              const on = named.includes(m.key)
-              return (
-                <button key={m.key} className="tchan__chip" data-on={on || undefined} aria-pressed={on} onClick={() => setNamed(on ? named.filter((k) => k !== m.key) : [...named, m.key])}>
-                  @{plain(m.session?.name ?? m.name)}
-                </button>
-              )
-            })}
-          </span>
-          <button className="btn btn--primary btn--small" disabled={!text.trim() || busy} onClick={post}>{t('teams.channel.post')}</button>
-        </div>
-        <div className="tchan__foot">{note ?? (named.length ? t('teams.channel.willWake', { list: join(reachable.filter((m) => named.includes(m.key)).map((m) => plain(m.session?.name ?? m.name))) }) : t('teams.channel.noWake'))}</div>
-      </div>
+      <div className="tchan__foot">{note ?? (named.length ? t('teams.channel.willWake', { list: join(reachable.filter((m) => named.includes(m.key)).map((m) => plain(m.session?.name ?? m.name))) }) : t('teams.channel.noWake'))}</div>
     </div>
   )
 }
 
-/** A team the user made: its name (renamed in place), its members, and the three things to do with it. */
-function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act: (f: () => Promise<unknown>) => void; onAdd: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+/** `今天`, `昨天` or `12-01`, from a letter's `2026-12-03 15:18` (this machine's clock). */
+const letterDay = (created: string) => dayOf(`${created.slice(0, 10)}T00:00:00`)
+
+/** What went on in a team, oldest first and the newest at the foot as in a conversation: what
+ *  was posted to its channel and what its members wrote each other. One opens its conversation. */
+function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispatchId: string) => void }) {
+  const lang = useLang()
+  const [act, setAct] = useState<TeamActivity | null>(null)
+  const feed = useRef<HTMLDivElement>(null)
+  const load = useCallback(() => {
+    api.teamActivity(team.id, 80).then(setAct).catch(() => setAct({ team: { id: team.id, name: team.name }, count: 0, entries: [] }))
+  }, [team.id])
+  useEffect(() => {
+    load()
+    const h = setInterval(load, 10000)
+    const un = listen('dispatch:changed', () => load())
+    return () => {
+      clearInterval(h)
+      un.then((f) => f())
+    }
+  }, [load])
+  // keep the newest in view when something arrives
+  const last = act?.entries[act.entries.length - 1]?.dispatch_id
+  useEffect(() => {
+    const el = feed.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [last])
+  const join = (names: string[]) => names.join(lang === 'zh' ? '、' : ', ')
+  const byKey = new Map(team.members.map((m) => [m.key, m]))
+  // messages between two members on another machine are kept there, not here
+  const elsewhere = team.members.some((m) => m.machine)
+  let lastDay = ''
+  return (
+    <>
+      <div className="tp__feed" ref={feed}>
+        {act && act.entries.length === 0 && <div className="tp__empty">{t('teams.activity.empty')}</div>}
+        {act?.entries.map((e) => {
+          const day = letterDay(e.created)
+          const head = day !== lastDay ? day : null
+          lastDay = day
+          const who = e.from_key ? byKey.get(e.from_key) : undefined
+          const name = e.by_user ? t('teams.channel.you') : plain(who?.session?.name ?? e.from)
+          return (
+            <div key={e.dispatch_id + e.created + e.from}>
+              {head && <div className="sp__day">{head}</div>}
+              <div
+                className="tact"
+                role="button"
+                tabIndex={0}
+                title={t('teams.activity.open')}
+                onClick={(ev) => {
+                  if ((ev.target as HTMLElement).closest('button')) return
+                  onFeedPick(e.dispatch_id)
+                }}
+                onKeyDown={(ev) => ev.key === 'Enter' && onFeedPick(e.dispatch_id)}
+              >
+                <Avatar name={name} look={who?.session?.avatar} appName={who?.session?.app_name} size={26} />
+                <div className="tact__main">
+                  <div className="tact__meta">
+                    <span className="tact__from">{name}</span>
+                    {e.kind === 'post' ? (
+                      <span className="tact__tag" data-kind="post">{t('teams.activity.post')}</span>
+                    ) : (
+                      <span className="tact__to">{t('teams.activity.to', { list: join(e.to.map((r) => plain(r.name))) })}</span>
+                    )}
+                    {e.reply && <span className="tact__tag">{t('teams.activity.reply')}</span>}
+                    {e.named.map((n) => (
+                      <span key={n} className="tpost__at">@{plain(n)}</span>
+                    ))}
+                    <span className="tact__when">{e.created.slice(11, 16)}</span>
+                  </div>
+                  <Clamp text={e.body} />
+                </div>
+              </div>
+            </div>
+          )
+        })}
+        {act && elsewhere && <div className="tp__local">{t('teams.activity.local')}</div>}
+      </div>
+      {team.members.length > 1 ? <TeamComposer team={team} onPosted={load} /> : <div className="tp__foot team__note">{t('teams.one_left')}</div>}
+    </>
+  )
+}
+
+/** What a team is for, in one line, and what every member should know. Kept as typed until
+ *  saved; what another machine changes meanwhile comes in only while nothing is typed. */
+function TeamAboutForm({ team, onSaved }: { team: Team; onSaved: () => void }) {
+  useLang()
+  const [about, setAbout] = useState(team.about ?? '')
+  const [brief, setBrief] = useState(team.brief ?? '')
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const dirty = about.trim() !== (team.about ?? '') || brief.trim() !== (team.brief ?? '')
+  const typed = useRef(false)
+  useEffect(() => {
+    if (typed.current) return
+    setAbout(team.about ?? '')
+    setBrief(team.brief ?? '')
+  }, [team.about, team.brief])
+  const save = async () => {
+    if (!dirty || busy) return
+    setBusy(true)
+    try {
+      await api.teamDescribe(team.id, about, brief)
+      typed.current = false
+      setNote({ ok: true, text: t('teams.brief.saved') })
+      onSaved()
+    } catch (e) {
+      setNote({ ok: false, text: String(e) })
+    }
+    setBusy(false)
+  }
+  return (
+    <div className="tp__body">
+      <section className="sp__card tp__form">
+        <label className="field">
+          <span className="field__label">{t('teams.about.label')}</span>
+          <input
+            className="input"
+            value={about}
+            maxLength={200}
+            placeholder={t('teams.about.placeholder')}
+            onChange={(e) => {
+              typed.current = true
+              setNote(null)
+              setAbout(e.target.value)
+            }}
+          />
+        </label>
+        <label className="field">
+          <span className="field__label">{t('teams.brief.label')}</span>
+          <textarea
+            className="body tp__brief"
+            rows={9}
+            value={brief}
+            maxLength={4000}
+            placeholder={t('teams.brief.placeholder')}
+            onChange={(e) => {
+              typed.current = true
+              setNote(null)
+              setBrief(e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault()
+                save()
+              }
+            }}
+          />
+        </label>
+        <div className="tp__hint">{t('teams.brief.hint')}</div>
+        <div className="tp__savebar">
+          {note && <span className="tp__saved" data-err={!note.ok || undefined}>{note.text}</span>}
+          <span className="bar__spacer" />
+          <button className="btn btn--primary btn--small" disabled={!dirty || busy} onClick={save}>{t('teams.brief.save')}</button>
+        </div>
+      </section>
+      <div className="teams__note">{t('teams.brief.sync')}</div>
+    </div>
+  )
+}
+
+type TeamTab = 'activity' | 'members' | 'about'
+
+/** A team's own page: what went on in it, who is in it, and what it is for. */
+function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: { id: string; onBack: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void; onFeedPick: (dispatchId: string) => void; onChanged: () => void }) {
+  const lang = useLang()
+  const [view, setView] = useState<TeamsView | null>(null)
+  const [tab, setTab] = useState<TeamTab>('activity')
+  const [adding, setAdding] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [msg, setMsg] = useState<string | null>(null)
+  const load = useCallback(() => {
+    api.teamsView().then(setView).catch((e) => setMsg(String(e)))
+  }, [])
+  useEffect(() => {
+    load()
+    const h = setInterval(load, 10000)
+    const un = listen('dispatch:changed', () => load())
+    return () => {
+      clearInterval(h)
+      un.then((f) => f())
+    }
+  }, [load, lang])
+  useEffect(() => {
+    setTab('activity')
+    setRenaming(null)
+    setDeleting(false)
+    setMsg(null)
+  }, [id])
+  const act = async (f: () => Promise<unknown>) => {
+    try {
+      await f()
+      setMsg(null)
+    } catch (e) {
+      setMsg(String(e))
+    }
+    load()
+    onChanged()
+  }
+  const closeSheet = useCallback(() => {
+    setAdding(false)
+    load()
+    onChanged()
+  }, [load, onChanged])
+  const team = view?.teams.find((x) => x.id === id) ?? null
+  if (view && !team) {
+    return (
+      <>
+        <header className="bar" data-tauri-drag-region>
+          <button className="btn btn--ghost btn--small" onClick={onBack}>‹ {t('teams.page.back')}</button>
+          <span className="bar__spacer" data-tauri-drag-region />
+        </header>
+        <div className="empty">{t('teams.page.gone')}</div>
+      </>
+    )
+  }
+  const tabs: { key: TeamTab; label: string; n?: number }[] = [
+    { key: 'activity', label: t('teams.page.tab.activity') },
+    { key: 'members', label: t('teams.page.tab.members'), n: team?.members.length },
+    { key: 'about', label: t('teams.page.tab.about') },
+  ]
   return (
-    <div className="card team">
-      <div className="team__head">
-        {renaming !== null ? (
+    <>
+      <header className="bar" data-tauri-drag-region>
+        <button className="btn btn--ghost btn--small" onClick={onBack}>‹ {t('teams.page.back')}</button>
+        {renaming !== null && team ? (
           <form className="team__rename" onSubmit={(e) => { e.preventDefault(); const n = renaming.trim(); setRenaming(null); if (n && n !== team.name) act(() => api.teamRename(team.id, n)) }}>
             <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} onBlur={() => setRenaming(null)} onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)} />
           </form>
         ) : (
-          <span className="team__title">
-            <span className="team__name" title={team.name}>{team.name}</span>
-            <span className="team__count">{team.members.length === 1 ? t('teams.count1') : t('teams.count', { n: team.members.length })}</span>
-          </span>
+          <span className="bar__title" data-tauri-drag-region title={team?.name}>{team?.name ?? ''}</span>
         )}
-        <span className="team__acts">
-          <button className="btn btn--small" onClick={onAdd}>{t('teams.add')}</button>
-          <button className="btn btn--ghost btn--small" onClick={() => { setDeleting(false); setRenaming(team.name) }}>{t('teams.rename')}</button>
-          <button className="btn btn--ghost btn--small btn--danger" onClick={() => setDeleting(true)}>{t('teams.delete')}</button>
-        </span>
-      </div>
-      {deleting && (
-        <div className="team__confirm">
-          <span className="team__confirmtext">{t('teams.delete.confirm', { name: team.name })}</span>
-          <button className="btn btn--ghost btn--small" onClick={() => setDeleting(false)}>{t('action.cancel')}</button>
-          <button className="btn btn--small btn--danger" onClick={() => act(() => api.teamDelete(team.id))}>{t('teams.delete.go')}</button>
+        <span className="bar__spacer" data-tauri-drag-region />
+        {team && (
+          <>
+            <button className="btn btn--ghost btn--small" onClick={() => { setDeleting(false); setRenaming(team.name) }}>{t('teams.rename')}</button>
+            <button className="btn btn--ghost btn--small btn--danger" onClick={() => setDeleting(true)}>{t('teams.delete')}</button>
+          </>
+        )}
+      </header>
+      {team && (
+        <div className="tp">
+          {deleting && (
+            <div className="team__confirm tp__confirm">
+              <span className="team__confirmtext">{t('teams.delete.confirm', { name: team.name })}</span>
+              <button className="btn btn--ghost btn--small" onClick={() => setDeleting(false)}>{t('action.cancel')}</button>
+              <button className="btn btn--small btn--danger" onClick={() => act(() => api.teamDelete(team.id)).then(onBack)}>{t('teams.delete.go')}</button>
+            </div>
+          )}
+          <div className="tp__head">
+            <div className="tp__faces" title={team.members.map((m) => plain(m.session?.name ?? m.name)).join('\n')}>
+              {team.members.slice(0, 8).map((m) => (
+                <span key={m.key} className="tp__face" data-off={!m.session || undefined}>
+                  <Avatar name={m.session?.name ?? m.name} look={m.session?.avatar} appName={m.session?.app_name} size={22} />
+                </span>
+              ))}
+              {team.members.length > 8 && <span className="tp__facemore">+{team.members.length - 8}</span>}
+            </div>
+            <button className="tp__about" data-empty={!team.about || undefined} onClick={() => setTab('about')}>{team.about || t('teams.page.aboutEmpty')}</button>
+          </div>
+          <div className="tp__tabs">
+            {tabs.map((x) => (
+              <button key={x.key} className="tab" data-active={tab === x.key || undefined} onClick={() => setTab(x.key)}>
+                {x.label}
+                {x.n !== undefined && <i> {x.n}</i>}
+              </button>
+            ))}
+          </div>
+          {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
+          {tab === 'activity' && <TeamActivityView team={team} onFeedPick={onFeedPick} />}
+          {tab === 'members' && (
+            <div className="tp__body">
+              <div className="card">
+                <div className="team__members">
+                  {team.members.map((m) => (
+                    <TeamMemberRow key={m.key} m={m} onRemove={() => act(() => api.teamRemove(team.id, m.key))} onCompose={onCompose} onOpenPage={onOpenPage} />
+                  ))}
+                  {team.members.length === 1 && <div className="team__note">{t('teams.one_left')}</div>}
+                </div>
+              </div>
+              <div className="tp__row">
+                <button className="btn btn--small" onClick={() => setAdding(true)}>{t('teams.add')}</button>
+              </div>
+            </div>
+          )}
+          {tab === 'about' && <TeamAboutForm key={team.id} team={team} onSaved={load} />}
         </div>
       )}
-      <div className="team__members">
-        {team.members.map((m) => (
-          <TeamMemberRow key={m.key} m={m} onRemove={() => act(() => api.teamRemove(team.id, m.key))} onCompose={onCompose} onOpenPage={onOpenPage} />
+      {adding && team && <TeamSheet what={{ kind: 'add', team }} onClose={closeSheet} />}
+    </>
+  )
+}
+
+/** A team in the list on the teams screen: its name, what it is for, and who is in it. */
+function TeamRow({ team, onOpen }: { team: Team; onOpen: () => void }) {
+  return (
+    <button className="trow" onClick={onOpen}>
+      <span className="trow__main">
+        <span className="trow__line">
+          <span className="team__name" title={team.name}>{team.name}</span>
+          <span className="team__count">{team.members.length === 1 ? t('teams.count1') : t('teams.count', { n: team.members.length })}</span>
+        </span>
+        <span className="trow__about" data-empty={!team.about || undefined}>{team.about || t('teams.list.noAbout')}</span>
+      </span>
+      <span className="trow__faces">
+        {team.members.slice(0, 5).map((m) => (
+          <span key={m.key} className="tp__face" data-off={!m.session || undefined}>
+            <Avatar name={m.session?.name ?? m.name} look={m.session?.avatar} appName={m.session?.app_name} size={20} />
+          </span>
         ))}
-        {team.members.length === 1 && <div className="team__note">{t('teams.one_left')}</div>}
-      </div>
-      {team.members.length > 1 && <TeamChannel team={team} />}
-    </div>
+      </span>
+      <span className="trow__go">›</span>
+    </button>
   )
 }
 
@@ -2487,7 +2731,8 @@ function versionLines(mine: Team[], other: Team[]): { id: string; name: string; 
   return mine.map((tm) => {
     const there = other.find((o) => o.id === tm.id)
     const keys = (x: Team) => x.members.map((m) => m.key).sort().join('\n')
-    const note = !there ? t('teams.conflict.only') : keys(there) !== keys(tm) ? t('teams.conflict.members') : there.name !== tm.name ? t('teams.conflict.renamed') : null
+    const said = (x: Team) => `${x.about ?? ''}\n${x.brief ?? ''}`
+    const note = !there ? t('teams.conflict.only') : keys(there) !== keys(tm) ? t('teams.conflict.members') : there.name !== tm.name ? t('teams.conflict.renamed') : said(there) !== said(tm) ? t('teams.conflict.brief') : null
     return { id: tm.id, name: tm.name, n: tm.members.length, note }
   })
 }
@@ -2527,7 +2772,7 @@ function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act
 }
 
 /** The teams the user made, and the ones Dispatch thinks would fit. Only the user makes or changes one. */
-function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; onChanged: () => void }) {
   const lang = useLang()
   const [view, setView] = useState<TeamsView | null>(null)
   const [mode, setMode] = useState<'off' | 'new' | 'all' | null>(null)
@@ -2558,7 +2803,8 @@ function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onO
   const closeSheet = useCallback(() => {
     setSheet(null)
     load()
-  }, [load])
+    onChanged()
+  }, [load, onChanged])
   const fresh = () => setSheet({ kind: 'create', name: '', members: [] })
   const teams = view?.teams ?? []
   const sugs = view?.suggestions ?? []
@@ -2617,7 +2863,7 @@ function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onO
           </div>
         )}
         {teams.map((tm) => (
-          <TeamCard key={tm.id} team={tm} act={act} onAdd={() => setSheet({ kind: 'add', team: tm })} onCompose={onCompose} onOpenPage={onOpenPage} />
+          <TeamRow key={tm.id} team={tm} onOpen={() => onOpenTeam(tm.id)} />
         ))}
         {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
       </div>
@@ -3124,6 +3370,8 @@ export function App() {
   const [wrote, setWrote] = useState<Set<string>>(new Set())
   const [queued, setQueued] = useState(0)
   const [teamConflicts, setTeamConflicts] = useState(0)
+  const [sideTeams, setSideTeams] = useState<TeamItem[]>([])
+  const [teamId, setTeamId] = useState<string | null>(null)
   const [pick, setPick] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [welcome, setWelcome] = useState(false)
@@ -3148,6 +3396,10 @@ export function App() {
   const feedPick = (dispatchId: string) => {
     setPick(dispatchId)
     setScreen('feed')
+  }
+  const openTeam = (id: string) => {
+    setTeamId(id)
+    setScreen('team')
   }
 
   useEffect(() => {
@@ -3177,6 +3429,7 @@ export function App() {
       setSuggestions(s.suggestions ?? [])
       setOrder(s.project_order ?? [])
       setTeamConflicts(s.team_conflicts ?? 0)
+      setSideTeams(s.teams ?? [])
       setWrote(new Set(f.dispatches.flatMap((d) => [d.from, ...d.recipients.map((r) => r.to)])))
       // only what waits on the user: a message held for review, or one held for approval
       setQueued(f.dispatches.filter((d) => d.recipients.some((r) => r.kind === 'review' || r.kind === 'held')).length)
@@ -3211,6 +3464,13 @@ export function App() {
               {n.key === 'teams' && teamConflicts > 0 && <span className="count" title={t('teams.conflict.nav')}>!</span>}
             </button>
           ))}
+          {/* every team, under Teams: each opens its own page */}
+          {sideTeams.map((tm) => (
+            <button key={tm.id} className="nav nav--sub" data-active={(screen === 'team' && teamId === tm.id) || undefined} title={tm.name} onClick={() => openTeam(tm.id)}>
+              <span className="nav__label">{tm.name}</span>
+              <span className="nav__n">{tm.n}</span>
+            </button>
+          ))}
         </div>
         <SideProjects sessions={live} suggestions={suggestions} order={order} wrote={wrote} active={screen === 'session' ? sessionId : null} onOpen={openPage} reload={tick} />
         <div className="side__foot">
@@ -3223,7 +3483,8 @@ export function App() {
       <main className="panel">
         {screen === 'feed' && <Feed onCompose={compose} pick={pick} sessions={live} order={order} />}
         {screen === 'agents' && <Agents onCompose={compose} onOpenPage={openPage} />}
-        {screen === 'teams' && <Teams onCompose={compose} onOpenPage={openPage} />}
+        {screen === 'teams' && <Teams onOpenTeam={openTeam} onChanged={tick} />}
+        {screen === 'team' && teamId && <TeamPage id={teamId} onBack={() => setScreen('teams')} onCompose={compose} onOpenPage={openPage} onFeedPick={feedPick} onChanged={tick} />}
         {screen === 'session' && sessionId && <SessionPage id={sessionId} groups={groups} onFiled={tick} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
         {screen === 'compose' && <Compose presetTo={composeTo} onSent={() => setScreen('feed')} />}
         {screen === 'settings' && <Settings tab0={settingsTab} onWelcome={() => setWelcome(true)} />}
