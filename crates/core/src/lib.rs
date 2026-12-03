@@ -32,6 +32,7 @@ pub mod model;
 pub mod ops;
 pub mod peer;
 pub mod projects;
+pub mod proposals;
 pub mod reach;
 pub mod repo;
 pub mod review;

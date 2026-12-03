@@ -266,8 +266,21 @@ pub fn teams() -> Value {
             json!({ "peer": c.peer, "machine": peers.iter().find(|p| p.id == c.peer).map(|p| p.name.clone()).unwrap_or_else(|| c.peer.clone()), "at": c.at, "mine_updated": book.updated, "theirs_updated": c.theirs.updated, "theirs": theirs })
         })
         .collect();
+    // what sessions proposed, waiting for the user to accept or decline
+    let proposals: Vec<Value> = crate::proposals::pending()
+        .iter()
+        .map(|p| {
+            let team = p.team.as_deref().and_then(|id| book.team(id));
+            json!({
+                "id": p.id, "at": p.at, "from": member(&p.from), "why": p.why,
+                "team": team.map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "brief": t.brief, "n": t.members.len() })),
+                "name": p.name, "add": p.add.iter().map(&member).collect::<Vec<_>>(), "remove": p.remove.iter().map(&member).collect::<Vec<_>>(),
+                "about": p.about, "brief": p.brief,
+            })
+        })
+        .collect();
     crate::lately::flush();
-    json!({ "teams": teams, "suggestions": suggestions, "conflicts": conflicts })
+    json!({ "teams": teams, "suggestions": suggestions, "conflicts": conflicts, "proposals": proposals })
 }
 
 /// Who is calling, as `dispatch_whoami` answers.
@@ -290,6 +303,12 @@ pub fn whoami() -> Result<Value> {
                 v["teams"] = json!(teams);
                 v["teams_note"] = json!(TEAMS_NOTE);
             }
+            // what became of the teams it proposed lately
+            let mine = crate::proposals::of(&crate::teams::member_key(None, &c.id));
+            if !mine.is_empty() {
+                let book = crate::teams::load();
+                v["proposals"] = json!(mine.iter().map(|p| proposal_json(p, &book)).collect::<Vec<_>>());
+            }
             v
         }
         None => json!({ "session_id": null, "name": "unknown", "harness": null, "machine": machine }),
@@ -302,6 +321,100 @@ pub fn caller_identity() -> (String, String) {
         Some(c) => (c.id, c.name),
         None => ("mcp".into(), "mcp".into()),
     }
+}
+
+/// What a session asks of the user about a team (`proposals`): a new team (no `team`), or a
+/// change to the team `team` names. Sessions are named as for a message (`send::resolve`);
+/// `me` is the session proposing.
+pub struct TeamProposal {
+    pub team: Option<String>,
+    pub name: Option<String>,
+    pub members: Vec<String>,
+    pub remove: Vec<String>,
+    pub about: Option<String>,
+    pub brief: Option<String>,
+    pub why: Option<String>,
+}
+
+/// The calling session proposes a team, or a change to one: it waits for the user in the app.
+pub fn propose_team(req: TeamProposal) -> Result<Value> {
+    let c = caller().ok_or_else(|| anyhow!("{}", crate::i18n::t("propose.unknown_caller")))?;
+    let from = crate::teams::Member { key: crate::teams::member_key(None, &c.id), name: c.name.clone() };
+    let book = crate::teams::load();
+    let team = match req.team.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => Some(crate::channel::pick(&book, Some(q), None)?.clone()),
+        None => None,
+    };
+    let session_of = |q: &str| -> Result<crate::teams::Member> {
+        let q = q.trim();
+        if matches!(q.to_lowercase().as_str(), "me" | "self" | "myself") {
+            return Ok(from.clone());
+        }
+        let s = crate::send::resolve(q)?;
+        if s.harness == crate::model::Harness::Human {
+            return Err(anyhow!("{}", crate::i18n::t("propose.person").replace("{q}", q)));
+        }
+        Ok(crate::teams::Member { key: crate::teams::key_of(&s), name: s.display_name() })
+    };
+    let mut add = vec![];
+    for q in req.members.iter().filter(|q| !q.trim().is_empty()) {
+        add.push(session_of(q)?);
+    }
+    // a member to take out: one of the team's by its key, name or the start of its id (a
+    // session that is gone has nothing else to go by), else whichever session `q` names
+    let mut remove = vec![];
+    for q in req.remove.iter().map(|q| q.trim()).filter(|q| !q.is_empty()) {
+        let low = q.to_lowercase();
+        let known = team.as_ref().and_then(|t| {
+            let hits: Vec<&crate::teams::Member> = t.members.iter().filter(|m| m.key == q || m.name.to_lowercase() == low || (low.len() >= 4 && crate::teams::parts(&m.key).1.starts_with(&low))).collect();
+            match hits.as_slice() {
+                [one] => Some((*one).clone()),
+                _ => None,
+            }
+        });
+        remove.push(match known {
+            Some(m) => m,
+            None => session_of(q)?,
+        });
+    }
+    let p = crate::proposals::propose(crate::proposals::Proposal {
+        from,
+        team: team.as_ref().map(|t| t.id.clone()),
+        name: req.name.unwrap_or_default(),
+        add,
+        remove,
+        about: req.about,
+        brief: req.brief,
+        why: req.why.unwrap_or_default(),
+        ..Default::default()
+    })?;
+    Ok(json!({ "proposal": proposal_json(&p, &book), "note": crate::i18n::t("propose.note") }))
+}
+
+/// A proposal as a session reads it.
+fn proposal_json(p: &crate::proposals::Proposal, book: &crate::teams::Book) -> Value {
+    let names = |list: &[crate::teams::Member]| list.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
+    let team = p.team.as_deref().or(p.made.as_deref()).and_then(|id| book.team(id)).map(|t| t.name.clone());
+    let mut v = json!({ "id": p.id, "state": p.state, "kind": if p.team.is_some() { "change" } else { "new" }, "proposed": crate::about::active_text(false, p.at, crate::model::now_ms()) });
+    if let Some(name) = team {
+        v["team"] = json!(name);
+    }
+    if !p.name.is_empty() {
+        v["name"] = json!(p.name);
+    }
+    if !p.add.is_empty() {
+        v["add"] = json!(names(&p.add));
+    }
+    if !p.remove.is_empty() {
+        v["remove"] = json!(names(&p.remove));
+    }
+    if p.about.is_some() {
+        v["about"] = json!(p.about);
+    }
+    if p.brief.is_some() {
+        v["brief_changed"] = json!(true);
+    }
+    v
 }
 
 pub fn sessions(running_only: bool) -> Value {

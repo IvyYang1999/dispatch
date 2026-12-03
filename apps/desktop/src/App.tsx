@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -2772,11 +2772,105 @@ function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act
 }
 
 /** The teams the user made, and the ones Dispatch thinks would fit. Only the user makes or changes one. */
+const proposalTitle = (p: TeamProposal) =>
+  p.team ? t('teams.proposal.change', { name: plain(p.from.name), team: p.team.name }) : t('teams.proposal.new', { name: plain(p.from.name), team: p.name })
+
+/** What a session proposed, waiting for the user: who, what, why, and the way to decide. */
+function ProposalCard({ p, onReview, onDecline }: { p: TeamProposal; onReview: () => void; onDecline: () => void }) {
+  return (
+    <div className="card team">
+      <div className="team__head team__head--top">
+        <div className="team__main">
+          <span className="team__name" title={proposalTitle(p)}>{proposalTitle(p)}</span>
+          {p.why && <span className="team__why">{t('teams.proposal.why', { why: p.why })}</span>}
+          {(p.add.length > 0 || p.remove.length > 0) && (
+            <div className="team__chips">
+              {p.add.map((m) => <MateChip key={m.key} m={m} />)}
+              {p.remove.map((m) => <span key={m.key} className="tprop__out"><MateChip m={m} /></span>)}
+            </div>
+          )}
+        </div>
+        <span className="team__acts">
+          <button className="btn btn--ghost btn--small" onClick={onDecline}>{t('teams.proposal.decline')}</button>
+          <button className="btn btn--primary btn--small" onClick={onReview}>{t('teams.proposal.review')}</button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** A proposal in full, with what accepting it grants right above the button that accepts it:
+ *  only the user makes or changes a team, and here they see exactly what changes. */
+function ProposalSheet({ p, onClose, onAccepted }: { p: TeamProposal; onClose: () => void; onAccepted: (teamId: string) => void }) {
+  const lang = useLang()
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [onClose])
+  const decide = async (accept: boolean) => {
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    try {
+      if (accept) onAccepted(await api.proposalAccept(p.id))
+      else {
+        await api.proposalDecline(p.id)
+        onClose()
+      }
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const trust = !p.team
+    ? t('teams.create.trust')
+    : [p.add.length > 0 ? t('teams.add.trust') : '', p.remove.length > 0 ? t('teams.proposal.removeTrust') : '', p.add.length + p.remove.length === 0 ? t('teams.proposal.textTrust') : ''].filter(Boolean).join(lang === 'zh' ? '' : ' ')
+  const row = (label: string, body: ReactNode) => (
+    <div className="tprop__row">
+      <span className="field__label">{label}</span>
+      {body}
+    </div>
+  )
+  const text = (v: string) => (v ? <span className="tprop__text">{v}</span> : <span className="tprop__text tprop__text--faint">{t('teams.proposal.cleared')}</span>)
+  return (
+    <div className="sheet" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet__card sheet__card--team" role="dialog" aria-label={t('teams.proposal.title')}>
+        <div className="sheet__head">
+          <div className="sheet__title">
+            <span>{proposalTitle(p)}</span>
+            <span className="sheet__sub">{t('teams.proposal.from', { name: plain(p.from.name) })}{p.from.machine ? ` · ${p.from.machine}` : ''}</span>
+          </div>
+        </div>
+        {p.why && <div className="tprop__why">{t('teams.proposal.why', { why: p.why })}</div>}
+        {!p.team && row(t('teams.proposal.name'), text(p.name))}
+        {p.team && p.name && row(t('teams.proposal.rename'), text(p.name))}
+        {p.add.length > 0 && row(p.team ? t('teams.proposal.add') : t('teams.proposal.members'), <div className="team__chips">{p.add.map((m) => <MateChip key={m.key} m={m} />)}</div>)}
+        {p.remove.length > 0 && row(t('teams.proposal.remove'), <div className="team__chips">{p.remove.map((m) => <span key={m.key} className="tprop__out"><MateChip m={m} /></span>)}</div>)}
+        {p.about !== null && row(t('teams.proposal.about'), text(p.about))}
+        {p.brief !== null && row(t('teams.proposal.brief'), p.brief ? <div className="tprop__brief">{p.brief}</div> : text(''))}
+        <div className="teams__note">{t('teams.proposal.note')}</div>
+        <div className="team__trust">{trust}</div>
+        {err && <div className="notice">{err}</div>}
+        <div className="sheet__foot">
+          <span className="bar__spacer" />
+          <button className="btn btn--ghost" disabled={busy} onClick={() => decide(false)}>{t('teams.proposal.decline')}</button>
+          <button className="btn btn--primary" disabled={busy} onClick={() => decide(true)}>{t('teams.proposal.accept')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; onChanged: () => void }) {
   const lang = useLang()
   const [view, setView] = useState<TeamsView | null>(null)
   const [mode, setMode] = useState<'off' | 'new' | 'all' | null>(null)
   const [sheet, setSheet] = useState<TeamSheetFor | null>(null)
+  const [reviewing, setReviewing] = useState<TeamProposal | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const load = useCallback(() => {
     api.teamsView().then(setView).catch((e) => setMsg(String(e)))
@@ -2825,6 +2919,22 @@ function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; on
           <div className="teams__note">{t('teams.sync')}</div>
         </div>
         {(view?.conflicts ?? []).map((c) => <TeamConflictCard key={c.peer} c={c} mine={teams} act={act} />)}
+        {(view?.proposals ?? []).length > 0 && (
+          <>
+            <div className="section-head">
+              <div className="section-head__title">{t('teams.proposed')}</div>
+              <div className="section-head__sub">{t('teams.proposed.sub')}</div>
+            </div>
+            {(view?.proposals ?? []).map((p) => (
+              <ProposalCard key={p.id} p={p} onReview={() => setReviewing(p)} onDecline={() => act(() => api.proposalDecline(p.id)).then(onChanged)} />
+            ))}
+            {sugs.length === 0 && teams.length > 0 && (
+              <div className="section-head">
+                <div className="section-head__title">{t('teams.title')}</div>
+              </div>
+            )}
+          </>
+        )}
         {sugs.length > 0 && (
           <>
             <div className="section-head">
@@ -2868,6 +2978,21 @@ function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; on
         {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
       </div>
       {sheet && <TeamSheet what={sheet} onClose={closeSheet} />}
+      {reviewing && (
+        <ProposalSheet
+          p={reviewing}
+          onClose={() => {
+            setReviewing(null)
+            load()
+            onChanged()
+          }}
+          onAccepted={(id) => {
+            setReviewing(null)
+            onChanged()
+            onOpenTeam(id)
+          }}
+        />
+      )}
     </>
   )
 }
@@ -3370,6 +3495,7 @@ export function App() {
   const [wrote, setWrote] = useState<Set<string>>(new Set())
   const [queued, setQueued] = useState(0)
   const [teamConflicts, setTeamConflicts] = useState(0)
+  const [teamProposals, setTeamProposals] = useState(0)
   const [sideTeams, setSideTeams] = useState<TeamItem[]>([])
   const [teamId, setTeamId] = useState<string | null>(null)
   const [pick, setPick] = useState<string | null>(null)
@@ -3429,6 +3555,7 @@ export function App() {
       setSuggestions(s.suggestions ?? [])
       setOrder(s.project_order ?? [])
       setTeamConflicts(s.team_conflicts ?? 0)
+      setTeamProposals(s.team_proposals ?? 0)
       setSideTeams(s.teams ?? [])
       setWrote(new Set(f.dispatches.flatMap((d) => [d.from, ...d.recipients.map((r) => r.to)])))
       // only what waits on the user: a message held for review, or one held for approval
@@ -3462,6 +3589,7 @@ export function App() {
               <span className="nav__label">{t(n.label)}</span>
               {n.key === 'feed' && queued > 0 && <span className="count" title={t('nav.waiting', { n: queued })}>{queued}</span>}
               {n.key === 'teams' && teamConflicts > 0 && <span className="count" title={t('teams.conflict.nav')}>!</span>}
+              {n.key === 'teams' && teamConflicts === 0 && teamProposals > 0 && <span className="count" title={t('teams.proposal.nav', { n: teamProposals })}>{teamProposals}</span>}
             </button>
           ))}
           {/* every team, under Teams: each opens its own page */}

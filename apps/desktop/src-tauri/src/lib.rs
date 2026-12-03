@@ -302,6 +302,8 @@ async fn sessions(running_only: bool) -> Result<Value, String> {
         let mut v = ops::sessions(running_only);
         // for the mark on Teams: two machines' teams changed apart, waiting for the user
         v["team_conflicts"] = json!(dispatch_core::teams::conflicts().len());
+        // for the count on Teams: what sessions proposed, waiting for the user
+        v["team_proposals"] = json!(dispatch_core::proposals::pending().len());
         // for the sidebar: each team, to open its page
         v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": t.members.len() })).collect::<Vec<_>>());
         Ok(v)
@@ -1145,6 +1147,23 @@ async fn team_resolve(app: AppHandle, peer: String, keep: String) -> Result<(), 
     r
 }
 
+/// The user accepted what a session proposed (`proposals`): make the team, or the change, as
+/// the sheet showed it. Returns the team's id.
+#[tauri::command]
+async fn proposal_accept(app: AppHandle, id: String) -> Result<String, String> {
+    let r = blocking(move || dispatch_core::proposals::accept(&id).map_err(err)).await;
+    share_teams(&app);
+    r
+}
+
+/// The user declined what a session proposed: nothing changes.
+#[tauri::command]
+async fn proposal_decline(app: AppHandle, id: String) -> Result<(), String> {
+    let r = blocking(move || dispatch_core::proposals::decline(&id).map_err(err)).await;
+    let _ = app.emit("dispatch:changed", ());
+    r
+}
+
 /// Post to a team's channel as the user: every member gets it, the ones named (`mentions`:
 /// member keys or names) are woken, the others read it the next time they speak.
 #[tauri::command]
@@ -1604,6 +1623,31 @@ fn grok_changed_notice(app: &AppHandle) {
     }
 }
 
+/// Say once for each team a session proposes that it waits for the user under Teams, and tell
+/// the window, so the card and the mark on Teams come up.
+fn proposal_notice(app: &AppHandle) {
+    let waiting = dispatch_core::proposals::pending();
+    let told: Vec<String> = settings::get("proposals_notified").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    let fresh: Vec<&dispatch_core::proposals::Proposal> = waiting.iter().filter(|p| !told.contains(&p.id)).collect();
+    let ids: Vec<String> = waiting.iter().map(|p| p.id.clone()).collect();
+    if fresh.is_empty() && told.iter().all(|id| ids.contains(id)) {
+        return;
+    }
+    let _ = settings::set("proposals_notified", json!(ids));
+    let _ = app.emit("dispatch:changed", ());
+    if !settings::notify_enabled() {
+        return;
+    }
+    let book = dispatch_core::teams::load();
+    for p in fresh {
+        let title = match p.team.as_deref().and_then(|id| book.team(id)) {
+            Some(team) => t("propose.notify_change").replace("{team}", &team.name),
+            None => t("propose.notify_new").replace("{team}", &p.name),
+        };
+        let _ = app.notification().builder().title(title.replace("{name}", &p.from.name)).body(t("propose.notify_body")).show();
+    }
+}
+
 fn start_wake_watcher(app: AppHandle) {
     std::thread::Builder::new()
         .name("dispatch-wake".into())
@@ -1612,6 +1656,7 @@ fn start_wake_watcher(app: AppHandle) {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 grok_changed_notice(&app);
+                proposal_notice(&app);
                 let mode = wake::mode();
                 let store = Store::open();
                 let list = if mode == "off" { vec![] } else { wake::waiting(&store) };
@@ -1911,7 +1956,7 @@ pub fn run() {
         .manage(Updates::default())
         .manage(cli_sync::State::default())
         .invoke_handler(tauri::generate_handler![
-            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
+            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
             peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, share_set

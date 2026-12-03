@@ -424,10 +424,30 @@ export interface TeamConflict {
   theirs_updated: number
   theirs: Team[]
 }
+/** What a session asked the user about a team, when the user asked it to set one up: a new
+ *  team (`team` null), or a change to `team`. Nothing changes until the user accepts it. */
+export interface TeamProposal {
+  id: string
+  at: number
+  /** The session that proposed it. */
+  from: TeamMember
+  /** In its own words: why. */
+  why: string
+  team: { id: string; name: string; about: string; brief: string; n: number } | null
+  /** A new team's name, or a new name for `team` (empty: unchanged). */
+  name: string
+  /** Sessions to put in; for a new team, all its members. */
+  add: TeamMember[]
+  remove: TeamMember[]
+  /** A new introduction or brief; null: unchanged. */
+  about: string | null
+  brief: string | null
+}
 export interface TeamsView {
   teams: Team[]
   suggestions: TeamSuggestion[]
   conflicts?: TeamConflict[]
+  proposals?: TeamProposal[]
 }
 /** One post in a team's channel: one dispatch, a copy for each member. */
 export interface ChannelPost {
@@ -466,7 +486,7 @@ export interface OpenResult {
 }
 
 export const api = {
-  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[]; team_conflicts?: number; teams?: TeamItem[] }>('sessions', { runningOnly }),
+  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[]; team_conflicts?: number; team_proposals?: number; teams?: TeamItem[] }>('sessions', { runningOnly }),
   projectOrder: (ids: string[]) => invoke<void>('project_order', { ids }),
   projectMove: (host: string, id: string, target: string, name?: string) => invoke<{ group: string; folder: string | null; behind: number }>('project_move', { host, id, target, name: name ?? null }),
   projectFolder: (folder: string, target: string) => invoke<string>('project_folder', { folder, target }),
@@ -552,4 +572,6 @@ export const api = {
   teamResolve: (peer: string, keep: 'here' | 'there') => invoke<void>('team_resolve', { peer, keep }),
   teamPost: (team: string, text: string, mentions: string[]) => invoke<PostResult>('team_post', { team, text, mentions }),
   teamChannel: (team: string, limit?: number) => invoke<ChannelView>('team_channel', { team, limit: limit ?? null }),
+  proposalAccept: (id: string) => invoke<string>('proposal_accept', { id }),
+  proposalDecline: (id: string) => invoke<void>('proposal_decline', { id }),
 }
