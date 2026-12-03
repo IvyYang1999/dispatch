@@ -448,12 +448,25 @@ mod tests {
         // what the real one prints, and what it was given
         std::fs::write(&exe, format!("#!/bin/sh\nif [ \"$ANTIGRAVITY_CSRF_TOKEN\" != secret ]; then echo '{{\"error\": \"ANTIGRAVITY_LS_ADDRESS is not set\"}}'; exit 0; fi\nprintf '%s|%s|%s|%s' \"$ANTIGRAVITY_LS_ADDRESS\" \"$1\" \"$3\" \"$4\" > '{}'\necho '{{\"response\": {{\"sendMessage\": {{\"recipientId\": \"x\"}}}}}}'\n", seen.display())).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Linux will not run a file that a child forked by another test, between our write and
+        // its close, still holds open for writing ("Text file busy"): wait a moment, run it again.
+        let send = |hub: &Hub, id: &str, text: &str| {
+            for _ in 0..50 {
+                match send_with(&exe, hub, id, text, Duration::from_secs(10)) {
+                    Err(e) if e.root_cause().downcast_ref::<std::io::Error>().and_then(|e| e.raw_os_error()) == Some(26) => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    done => return done,
+                }
+            }
+            send_with(&exe, hub, id, text, Duration::from_secs(10))
+        };
         let hub = Hub { address: "127.0.0.1:59901".into(), token: "secret".into() };
-        send_with(&exe, &hub, "f8998d82-1324-4e89-b136-d6037b5e875e", "hello \"there\"\nsecond line", Duration::from_secs(10)).unwrap();
+        send(&hub, "f8998d82-1324-4e89-b136-d6037b5e875e", "hello \"there\"\nsecond line").unwrap();
         assert_eq!(std::fs::read_to_string(&seen).unwrap(), "127.0.0.1:59901|send-message|f8998d82-1324-4e89-b136-d6037b5e875e|hello \"there\"\nsecond line");
         // its own error, printed with exit 0, is an error
         let wrong = Hub { address: "127.0.0.1:1".into(), token: "other".into() };
-        let e = send_with(&exe, &wrong, "x", "y", Duration::from_secs(10)).unwrap_err().to_string();
+        let e = send(&wrong, "x", "y").unwrap_err().to_string();
         assert!(e.contains("ANTIGRAVITY_LS_ADDRESS is not set"), "{e}");
         assert!(!e.contains("other"), "the token is never in an error");
         let _ = std::fs::remove_dir_all(dir);
