@@ -16,7 +16,7 @@
 //! does (`teams`).
 
 use crate::i18n::t;
-use crate::teams::{Book, Member, ABOUT_MAX, BRIEF_MAX, MEMBERS_MAX, NAME_MAX};
+use crate::teams::{Book, Member, Picture, ABOUT_MAX, BRIEF_MAX, MEMBERS_MAX, NAME_MAX};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,12 @@ pub struct Proposal {
     /// A new brief for the team; none: unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// A new emoji for the team's picture; none: unchanged, empty: no emoji.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// A new background color (`#rrggbb`) for the team's picture; none: unchanged, empty: its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     /// Why, in the session's words, for the user to read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
@@ -144,6 +150,19 @@ fn one_line(text: &str, max: usize) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
+/// The picture a proposal gives its team: the team's own (none for a new team) with the emoji
+/// and the color it proposes. A session gives no image, and an image would hide the emoji, so a
+/// proposed picture has none. None when the proposal leaves the picture alone; `Some(None)` when
+/// it takes it away.
+pub fn picture(book: &Book, p: &Proposal) -> Result<Option<Option<Picture>>> {
+    if p.emoji.is_none() && p.color.is_none() {
+        return Ok(None);
+    }
+    let was = p.team.as_ref().and_then(|id| book.team(id)).and_then(|t| t.avatar.clone()).unwrap_or_default();
+    let next = Picture { emoji: p.emoji.clone().or(was.emoji), color: p.color.clone().or(was.color), image: None };
+    Ok(Some(next.clean()?))
+}
+
 /// A proposal as it may wait for the user: tidied up, checked against the teams as they are.
 fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
     p.name = one_line(&p.name, NAME_MAX);
@@ -156,6 +175,9 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
         }
         p.brief = Some(b);
     }
+    p.emoji = p.emoji.map(|e| e.trim().to_string());
+    p.color = p.color.map(|c| c.trim().to_lowercase());
+    let pictured = picture(book, &p)?;
     let mut add: Vec<Member> = vec![];
     for m in std::mem::take(&mut p.add) {
         if !add.iter().any(|x| x.key == m.key) {
@@ -176,6 +198,10 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
             }
             if p.add.len() > MEMBERS_MAX {
                 return Err(anyhow!("{}", t("propose.too_many").replace("{n}", &MEMBERS_MAX.to_string())));
+            }
+            if pictured == Some(None) {
+                p.emoji = None;
+                p.color = None;
             }
         }
         Some(id) => {
@@ -208,7 +234,11 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
             if p.brief.as_deref() == Some(team.brief.as_str()) {
                 p.brief = None;
             }
-            if p.name.is_empty() && p.add.is_empty() && p.remove.is_empty() && p.about.is_none() && p.brief.is_none() {
+            if pictured.is_some_and(|x| x == team.avatar) {
+                p.emoji = None;
+                p.color = None;
+            }
+            if p.name.is_empty() && p.add.is_empty() && p.remove.is_empty() && p.about.is_none() && p.brief.is_none() && p.emoji.is_none() && p.color.is_none() {
                 return Err(anyhow!("{}", t("propose.nothing")));
             }
         }
@@ -232,8 +262,8 @@ fn admit(list: &mut Vec<Proposal>, p: Proposal, now: i64) -> Result<Proposal> {
 }
 
 /// A session proposes a team, or a change to one, for the user to accept or decline in the
-/// app. `p.from` is the session; `p.team`, `p.name`, `p.add`, `p.remove`, `p.about`, `p.brief`
-/// and `p.why` say what it proposes. Returns the proposal as it waits.
+/// app. `p.from` is the session; `p.team`, `p.name`, `p.add`, `p.remove`, `p.about`, `p.brief`,
+/// `p.emoji`, `p.color` and `p.why` say what it proposes. Returns the proposal as it waits.
 pub fn propose(mut p: Proposal) -> Result<Proposal> {
     if p.from.key.is_empty() {
         return Err(anyhow!("{}", t("propose.unknown_caller")));
@@ -252,13 +282,20 @@ pub fn propose(mut p: Proposal) -> Result<Proposal> {
 fn apply(book: &mut Book, p: &Proposal) -> Result<String> {
     match &p.team {
         None => {
+            let pictured = picture(book, p)?;
             let id = book.create(&p.name, p.add.clone())?;
             if p.about.is_some() || p.brief.is_some() {
                 book.describe(&id, p.about.as_deref().unwrap_or(""), p.brief.as_deref().unwrap_or(""))?;
             }
+            if let Some(pic) = pictured {
+                book.picture(&id, pic.unwrap_or_default())?;
+            }
             Ok(id)
         }
         Some(id) => {
+            if let Some(pic) = picture(book, p)? {
+                book.picture(id, pic.unwrap_or_default())?;
+            }
             if !p.name.is_empty() {
                 book.rename(id, &p.name)?;
             }
@@ -404,5 +441,37 @@ mod tests {
         assert_eq!(shop.name, "Shop team");
         assert_eq!(shop.members.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["|a", "|c"]);
         assert_eq!((shop.about.as_str(), shop.brief.as_str()), ("The shop", "Be kind"), "the introduction stays as it was");
+    }
+
+    #[test]
+    fn a_proposed_picture_keeps_what_it_does_not_name_and_drops_the_image() {
+        let mut b = book();
+        let pic = |e: Option<&str>, c: Option<&str>, i: Option<&str>| Picture { emoji: e.map(Into::into), color: c.map(Into::into), image: i.map(Into::into) };
+        b.picture("t-shop", pic(Some("🛒"), Some("#0090ff"), Some("data:image/png;base64,AAAA"))).unwrap();
+        let change = |f: &dyn Fn(&mut Proposal)| {
+            let mut p = Proposal { from: m("a"), team: Some("t-shop".into()), state: "pending".into(), ..Default::default() };
+            f(&mut p);
+            p
+        };
+        assert!(checked(&b, change(&|p| p.color = Some("blue".into()))).is_err(), "a color is #rrggbb");
+
+        let p = checked(&b, change(&|p| p.emoji = Some(" 🚀 ".into()))).unwrap();
+        apply(&mut b, &p).unwrap();
+        assert_eq!(b.team("t-shop").unwrap().avatar, Some(pic(Some("🚀"), Some("#0090ff"), None)), "the color stays; the image would hide the emoji");
+        assert!(checked(&b, change(&|p| p.emoji = Some("🚀".into()))).is_err(), "the same picture changes nothing");
+
+        let p = checked(&b, change(&|p| {
+            p.emoji = Some(String::new());
+            p.color = Some(String::new());
+        }))
+        .unwrap();
+        apply(&mut b, &p).unwrap();
+        assert_eq!(b.team("t-shop").unwrap().avatar, None, "both emptied: the team's own picture again");
+
+        let mut p = new_team("a", "Web", &["a", "c"]);
+        p.emoji = Some("🌐".into());
+        let p = checked(&b, p).unwrap();
+        let id = apply(&mut b, &p).unwrap();
+        assert_eq!(b.team(&id).unwrap().avatar, Some(pic(Some("🌐"), None, None)));
     }
 }

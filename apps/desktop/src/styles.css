@@ -168,6 +168,9 @@ input, textarea { font: inherit; }
 /* ---- Parts ---- */
 .avatar { flex: none; display: inline-grid; place-items: center; border-radius: 50%; color: #fff; font-weight: 600; }
 .avatar--emoji { color: inherit; font-weight: 400; line-height: 1; }
+/* a team's picture: a rounded square, where a session's is round */
+.avatar--team { border-radius: 27%; }
+.avatar--img { display: block; object-fit: cover; background: var(--tag); }
 .tag { display: inline-flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px; background: var(--tag); font-size: 10.5px; font-weight: 500; color: var(--text); white-space: nowrap; }
 .badge { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px 0 6px; border-radius: 9px; font-size: 11px; font-weight: 500; white-space: nowrap; }
 .badge__dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -840,6 +843,15 @@ button.setup__head:hover { background: var(--row-hover); }
 .tp__about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: 12.5px; color: var(--text); }
 .tp__about[data-empty] { color: var(--text-faint); }
 .tp__about:hover { color: var(--text-strong); }
+.tp__pic { flex: none; display: inline-flex; border-radius: 27%; }
+.tp__pic:hover .avatar, .tp__pic:focus-visible .avatar { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+.tp__head .tp__faces { order: 2; }
+.tp__picrow { display: flex; align-items: center; gap: 10px; }
+.tp__row { align-items: center; }
+.tp__row .tp__hint { flex: 1; min-width: 0; margin-left: 6px; }
+.tprop__pic { display: inline-flex; align-items: center; gap: 8px; }
+.tprop__arrow { color: var(--text-faint); }
+.nav--sub .avatar--team { flex: none; }
 .tp__tabs { flex: none; display: flex; gap: 4px; padding: 10px var(--page-side); border-bottom: 1px solid var(--line); }
 .tp__feed { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 4px calc(var(--page-side) - 8px) 12px; }
 .tp__empty { margin: auto 0; padding: 24px 8px; text-align: center; font-size: 12.5px; line-height: 1.6; color: var(--text-faint); }
