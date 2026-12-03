@@ -8,8 +8,8 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
 import { api, type WaitItem } from './api'
 import { loadLang, t, useLang } from './i18n'
-import { Avatar, Icon, loadIcons, plain } from './App'
-import { ago, contentHeight } from './Review'
+import { ago, Avatar, Icon, loadIcons, plain } from './App'
+import { contentHeight } from './Review'
 
 type Group = { session: WaitItem['session']; items: WaitItem[] }
 

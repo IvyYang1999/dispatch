@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamConflict, type TeamMember, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'compose' | 'settings' | 'session'
@@ -2371,6 +2371,61 @@ function TeamCard({ team, act, onAdd, onCompose, onOpenPage }: { team: Team; act
   )
 }
 
+/** `3 分钟前`: how long ago, from Unix milliseconds. */
+export function ago(ms: number): string {
+  const m = Math.floor((Date.now() - ms) / 60000)
+  if (m < 1) return t('ago.now')
+  if (m < 60) return t('ago.min', { n: m })
+  const h = Math.floor(m / 60)
+  if (h < 24) return t('ago.hour', { n: h })
+  return t('ago.day', { n: Math.floor(h / 24) })
+}
+
+/** What one version of the teams says of each team, next to the other version: only here,
+ *  or with other members or another name there. */
+function versionLines(mine: Team[], other: Team[]): { id: string; name: string; n: number; note: string | null }[] {
+  return mine.map((tm) => {
+    const there = other.find((o) => o.id === tm.id)
+    const keys = (x: Team) => x.members.map((m) => m.key).sort().join('\n')
+    const note = !there ? t('teams.conflict.only') : keys(there) !== keys(tm) ? t('teams.conflict.members') : there.name !== tm.name ? t('teams.conflict.renamed') : null
+    return { id: tm.id, name: tm.name, n: tm.members.length, note }
+  })
+}
+
+/** Two machines changed teams while apart. Each goes on with its own until the user keeps one;
+ *  both versions side by side, what differs marked. */
+function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act: (f: () => Promise<unknown>) => void }) {
+  const side = (title: string, changed: number, teams: Team[], other: Team[], keep: 'here' | 'there', label: string) => (
+    <div className="tconf__side">
+      <div className="tconf__title">
+        {title}
+        {changed > 0 && <span className="tconf__when">{t('teams.conflict.changed', { ago: ago(changed) })}</span>}
+      </div>
+      {teams.length === 0 && <div className="tconf__line tconf__line--none">{t('teams.conflict.none')}</div>}
+      {versionLines(teams, other).map((l) => (
+        <div key={l.id} className="tconf__line" data-diff={l.note ? true : undefined}>
+          <span className="tconf__name" title={l.name}>{l.name}</span>
+          <span className="tconf__n">{l.n === 1 ? t('teams.count1') : t('teams.count', { n: l.n })}</span>
+          {l.note && <span className="tconf__note">{l.note}</span>}
+        </div>
+      ))}
+      <button className="btn btn--small" onClick={() => act(() => api.teamResolve(c.peer, keep))}>{label}</button>
+    </div>
+  )
+  return (
+    <div className="card tconf">
+      <div className="tconf__head">
+        <span className="tconf__headline">{t('teams.conflict.title', { machine: c.machine })}</span>
+        <span className="tconf__sub">{t('teams.conflict.sub', { machine: c.machine })}</span>
+      </div>
+      <div className="tconf__sides">
+        {side(t('teams.conflict.here'), c.mine_updated, mine, c.theirs, 'here', t('teams.conflict.keepHere'))}
+        {side(c.machine, c.theirs_updated, c.theirs, mine, 'there', t('teams.conflict.keepThere', { machine: c.machine }))}
+      </div>
+    </div>
+  )
+}
+
 /** The teams the user made, and the ones Dispatch thinks would fit. Only the user makes or changes one. */
 function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
   const lang = useLang()
@@ -2423,6 +2478,7 @@ function Teams({ onCompose, onOpenPage }: { onCompose: (to: string) => void; onO
           {mode === 'all' && <div className="teams__note">{t('teams.review_all', { mode: t('settings.reviewAll') })}</div>}
           <div className="teams__note">{t('teams.sync')}</div>
         </div>
+        {(view?.conflicts ?? []).map((c) => <TeamConflictCard key={c.peer} c={c} mine={teams} act={act} />)}
         {sugs.length > 0 && (
           <>
             <div className="section-head">
@@ -2967,6 +3023,7 @@ export function App() {
   const [order, setOrder] = useState<string[]>([])
   const [wrote, setWrote] = useState<Set<string>>(new Set())
   const [queued, setQueued] = useState(0)
+  const [teamConflicts, setTeamConflicts] = useState(0)
   const [pick, setPick] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [welcome, setWelcome] = useState(false)
@@ -3019,6 +3076,7 @@ export function App() {
       setLive(s.sessions)
       setSuggestions(s.suggestions ?? [])
       setOrder(s.project_order ?? [])
+      setTeamConflicts(s.team_conflicts ?? 0)
       setWrote(new Set(f.dispatches.flatMap((d) => [d.from, ...d.recipients.map((r) => r.to)])))
       // only what waits on the user: a message held for review, or one held for approval
       setQueued(f.dispatches.filter((d) => d.recipients.some((r) => r.kind === 'review' || r.kind === 'held')).length)
@@ -3050,6 +3108,7 @@ export function App() {
               <span className="nav__icon"><Icon name={n.icon} size={17} /></span>
               <span className="nav__label">{t(n.label)}</span>
               {n.key === 'feed' && queued > 0 && <span className="count" title={t('nav.waiting', { n: queued })}>{queued}</span>}
+              {n.key === 'teams' && teamConflicts > 0 && <span className="count" title={t('teams.conflict.nav')}>!</span>}
             </button>
           ))}
         </div>

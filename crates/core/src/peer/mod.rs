@@ -817,15 +817,12 @@ pub(crate) fn take_projects(theirs: Value) -> Result<Value> {
     Ok(serde_json::to_value(crate::projects::to_wire(&crate::projects::load(), &me.id))?)
 }
 
-/// A team book that came from another machine: keep it when it is newer than this machine's,
-/// and answer with the book this machine has now, both in wire form.
-pub(crate) fn take_teams(theirs: Value) -> Result<Value> {
+/// A team book that came from machine `from`: keep it when it was made from this machine's
+/// (`teams::met`), and answer with the book this machine has now, both in wire form.
+pub(crate) fn take_teams(from: &str, theirs: Value) -> Result<Value> {
     let me = me()?;
-    let mine = crate::teams::load();
     if let Ok(theirs) = serde_json::from_value::<crate::teams::Book>(theirs) {
-        if theirs.updated > mine.updated {
-            crate::teams::adopt(&crate::teams::from_wire(&theirs, &me.id))?;
-        }
+        crate::teams::met(from, &crate::teams::from_wire(&theirs, &me.id))?;
     }
     Ok(serde_json::to_value(crate::teams::to_wire(&crate::teams::load(), &me.id))?)
 }
@@ -834,7 +831,8 @@ pub(crate) fn take_teams(theirs: Value) -> Result<Value> {
 static NO_TEAMS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 /// Compare team books with every machine the user confirmed and lets deliver everything, when
-/// it can be reached: the newer book wins on both sides. True when this machine's book changed.
+/// it can be reached (`teams::met`). True when what the app shows changed: this machine's book,
+/// or a conflict that came or went.
 pub fn sync_teams() -> Result<bool> {
     let me = me()?;
     let mut changed = false;
@@ -847,10 +845,7 @@ pub fn sync_teams() -> Result<bool> {
         match ask(&p, &Request::Teams { book }) {
             Ok(Response::Teams { book }) => {
                 if let Ok(theirs) = serde_json::from_value::<crate::teams::Book>(book) {
-                    if theirs.updated > mine.updated {
-                        crate::teams::adopt(&crate::teams::from_wire(&theirs, &me.id))?;
-                        changed = true;
-                    }
+                    changed |= crate::teams::met(&p.id, &crate::teams::from_wire(&theirs, &me.id))?;
                 }
             }
             Err(PeerError::Offline(_)) => {}
@@ -1123,18 +1118,22 @@ mod tests {
         assert!(take_projects(serde_json::json!("nonsense")).is_ok());
         assert_eq!(projects::load().updated, 200);
 
-        // the team book goes the same way: the newer one is kept, a member here is this machine's
+        // the team book: one made from this machine's is kept, a member here is this machine's
         use crate::teams::{self, Member, Team};
-        let team = |updated: i64, name: &str| teams::Book { teams: vec![Team { id: "t-1".into(), name: name.into(), created: 1, members: vec![Member { key: format!("{}|aaa", me.id), name: "A".into() }, Member { key: "other|bbb".into(), name: "B".into() }] }], dismissed: vec![], updated };
-        let answer = take_teams(serde_json::to_value(team(300, "Shop")).unwrap()).unwrap();
+        let team = |updated: i64, lineage: Vec<i64>, name: &str| teams::Book { teams: vec![Team { id: "t-1".into(), name: name.into(), created: 1, members: vec![Member { key: format!("{}|aaa", me.id), name: "A".into() }, Member { key: "other|bbb".into(), name: "B".into() }] }], dismissed: vec![], updated, lineage };
+        let answer = take_teams("other", serde_json::to_value(team(300, vec![], "Shop")).unwrap()).unwrap();
         let kept = teams::load();
         assert_eq!((kept.updated, kept.teams[0].name.as_str()), (300, "Shop"));
         assert!(kept.together("|aaa", "other|bbb"), "the member on this machine is this machine's");
         assert_eq!(answer["teams"][0]["members"][0]["key"], format!("{}|aaa", me.id), "on the wire this machine goes by its id");
-        let answer = take_teams(serde_json::to_value(team(250, "Older")).unwrap()).unwrap();
-        assert_eq!((teams::load().teams[0].name.as_str(), answer["teams"][0]["name"].as_str()), ("Shop", Some("Shop")), "an older book changes nothing and is told ours");
-        assert!(take_teams(serde_json::json!("nonsense")).is_ok());
-        assert_eq!(teams::load().updated, 300);
+        let answer = take_teams("other", serde_json::to_value(team(250, vec![], "Older")).unwrap()).unwrap();
+        assert_eq!((teams::load().teams[0].name.as_str(), answer["teams"][0]["name"].as_str()), ("Shop", Some("Shop")), "one changed apart from ours changes nothing here and is told ours");
+        assert_eq!(teams::conflicts().iter().map(|c| c.peer.as_str()).collect::<Vec<_>>(), ["other"], "and waits for the user");
+        take_teams("other", serde_json::to_value(team(400, vec![250, 300], "Both")).unwrap()).unwrap();
+        assert_eq!(teams::load().teams[0].name, "Both", "one made from both is kept");
+        assert!(teams::conflicts().is_empty());
+        assert!(take_teams("other", serde_json::json!("nonsense")).is_ok());
+        assert_eq!(teams::load().updated, 400);
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }

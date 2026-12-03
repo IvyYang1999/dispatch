@@ -335,6 +335,9 @@ fn run() -> Result<i32> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 let teams = v["teams"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+                for c in v["conflicts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+                    println!("{}", t("cli.teams_conflict").replace("{machine}", c["machine"].as_str().unwrap_or("")));
+                }
                 if teams.is_empty() {
                     println!("{}", t("cli.teams_none"));
                 }

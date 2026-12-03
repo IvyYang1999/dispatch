@@ -8,7 +8,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { LogicalSize } from '@tauri-apps/api/dpi'
 import { api, type ReviewInfo } from './api'
 import { loadLang, t, useLang, type Key } from './i18n'
-import { Avatar, Clamp, Icon, loadIcons, localStamp, plain, presence } from './App'
+import { ago, Avatar, Clamp, Icon, loadIcons, localStamp, plain, presence } from './App'
 
 function modeText(mode: string | null | undefined, running: boolean): string {
   if (!running) return t('review.notRunning')
@@ -25,16 +25,6 @@ function clientText(client: string | null | undefined, desktop: boolean, harness
   const key = `client.${c}` as Key
   const text = t(key)
   return text === key ? c : text
-}
-
-/** `3 分钟前`: how long ago, from Unix milliseconds. */
-export function ago(ms: number): string {
-  const m = Math.floor((Date.now() - ms) / 60000)
-  if (m < 1) return t('ago.now')
-  if (m < 60) return t('ago.min', { n: m })
-  const h = Math.floor(m / 60)
-  if (h < 24) return t('ago.hour', { n: h })
-  return t('ago.day', { n: Math.floor(h / 24) })
 }
 
 /** How tall a column's content is: its padding, its children and the gaps between them. Not its

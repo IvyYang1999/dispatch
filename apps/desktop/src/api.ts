@@ -383,9 +383,20 @@ export interface TeamSuggestion {
   why: 'machines' | 'project'
   members: TeamMember[]
 }
+/** Another machine's teams, changed while the two could not reach each other, apart from this
+ *  machine's. Each goes on with its own until the user keeps one. */
+export interface TeamConflict {
+  peer: string
+  machine: string
+  at: number
+  mine_updated: number
+  theirs_updated: number
+  theirs: Team[]
+}
 export interface TeamsView {
   teams: Team[]
   suggestions: TeamSuggestion[]
+  conflicts?: TeamConflict[]
 }
 /** The key a session goes into a team under. */
 export const memberKey = (s: Session) => `${s.host?.id ?? ''}|${s.id.toLowerCase()}`
@@ -401,7 +412,7 @@ export interface OpenResult {
 }
 
 export const api = {
-  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[] }>('sessions', { runningOnly }),
+  sessions: (runningOnly: boolean) => invoke<{ hook_installed: boolean; sessions: Session[]; suggestions?: MergeSuggestion[]; project_order?: string[]; team_conflicts?: number }>('sessions', { runningOnly }),
   projectOrder: (ids: string[]) => invoke<void>('project_order', { ids }),
   projectMove: (host: string, id: string, target: string, name?: string) => invoke<{ group: string; folder: string | null; behind: number }>('project_move', { host, id, target, name: name ?? null }),
   projectFolder: (folder: string, target: string) => invoke<string>('project_folder', { folder, target }),
@@ -482,4 +493,5 @@ export const api = {
   teamAdd: (id: string, member: { key: string; name: string }) => invoke<void>('team_add', { id, member }),
   teamRemove: (id: string, key: string) => invoke<void>('team_remove', { id, key }),
   teamDismiss: (key: string) => invoke<void>('team_dismiss', { key }),
+  teamResolve: (peer: string, keep: 'here' | 'there') => invoke<void>('team_resolve', { peer, keep }),
 }
