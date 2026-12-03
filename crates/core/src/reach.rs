@@ -38,7 +38,7 @@ pub struct Reach {
 /// Every reach text, so one written on another machine (in that machine's language) can be
 /// read here in this one's.
 const KEYS: &[&str] = &[
-    "reach.off_later", "reach.off_none", "reach.noinbox_later", "reach.noinbox_none", "reach.now_desktop", "reach.now_terminal",
+    "reach.off_later", "reach.off_desktop", "reach.off_none", "reach.noinbox_later", "reach.noinbox_none", "reach.now_desktop", "reach.now_terminal",
     "reach.bypass_busy", "reach.bypass_idle", "reach.unknown_later", "reach.refuse_later", "reach.bypass_none", "reach.codex_nocli",
     "reach.codex_nodaemon", "reach.codex_queue", "reach.codex_now", "reach.codex_notloaded", "reach.grok_noapp", "reach.grok_nologin",
     "reach.grok_nocli", "reach.grok_now", "reach.antigravity_now", "reach.antigravity_closed", "reach.antigravity_noapp", "reach.nosocket_later", "reach.nosocket_none", "reach.human", "reach.peer_offline", "reach.checking",
@@ -100,11 +100,16 @@ pub fn plain(s: &Session, r: &Reach) -> Plain {
                 plain_of("you", "plain.you_title", t("plain.codex_you").into(), None)
             }
         }
+        // a session the Claude app keeps, not running: opening it there starts nothing, so it
+        // takes the message only when someone types in it, whatever the wake setting says
+        // (an older machine still says `reach.off_later` for one)
+        Some("reach.off_desktop") => plain_of("you", "plain.type_title", t("plain.claude_desktop").into(), Some(t("plain.type_todo").into())),
+        Some("reach.off_later") if s.desktop && s.host_session_id.is_some() => plain_of("you", "plain.type_title", t("plain.claude_desktop").into(), Some(t("plain.type_todo").into())),
         Some("reach.off_later") => {
             // a terminal session Dispatch cannot start again: its folder is gone, or there is no `claude` here
             let gone = s.host.is_none() && !s.desktop && (s.cwd.as_deref().map(|c| !std::path::Path::new(c).is_dir()).unwrap_or(false) || crate::claude::executable().is_none());
             if auto && !gone {
-                plain_of("auto", "plain.auto_title", t(if s.desktop { "plain.claude_desktop" } else { "plain.claude_terminal" }).into(), None)
+                plain_of("auto", "plain.auto_title", t("plain.claude_terminal").into(), None)
             } else {
                 plain_of("you", "plain.you_title", t("plain.claude_you").into(), None)
             }
@@ -131,6 +136,7 @@ pub fn after_send(p: &Plain, route: &str, detail: &str) -> String {
         "now" => "plain.sent_now",
         "auto" if p.detail == t("plain.codex") => "plain.sent_codex",
         "auto" => "plain.sent_auto",
+        "you" if p.detail == t("plain.claude_desktop") => "plain.sent_type",
         "you" => "plain.sent_you",
         "turn" => "plain.sent_turn",
         "speak" => "plain.sent_speak",
@@ -177,7 +183,10 @@ fn decide_here(s: &Session, hook_installed: bool, clients: Option<&crate::discov
         Harness::Claude => {
             if !s.running {
                 return if hook_installed {
-                    Reach { level: Level::Later, text: t("reach.off_later").into(), fix: None, mode: None, client: None }
+                    // one the Claude app keeps: its link only shows it there and starts nothing, so
+                    // it takes the message when someone types in it (a turn starts and the hook runs)
+                    let text = if crate::wake::needs_turn(s) { "reach.off_desktop" } else { "reach.off_later" };
+                    Reach { level: Level::Later, text: t(text).into(), fix: None, mode: None, client: None }
                 } else {
                     Reach { level: Level::None, text: t("reach.off_none").into(), fix: Some("hook".into()), mode: None, client: None }
                 };
@@ -298,6 +307,39 @@ mod tests {
         // let go again: back to what the setting says
         crate::wake::set_handed_back(id, false).unwrap();
         assert_eq!(plain(&s, &queued).kind, "auto");
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue #37: a Claude app session that was not running was opened in the app, which starts
+    /// no turn, so it never took the message; and the sender had been told "Nothing for you to do".
+    #[test]
+    fn a_claude_app_session_not_running_needs_someone_to_type_in_it() {
+        let dir = std::env::temp_dir().join(format!("dispatch-reach-type-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let id = "972a59a8-1111-4222-8333-444455556666";
+        let mut s = Session { harness: Harness::Claude, id: id.into(), short_id: "972a59a8".into(), name: None, cwd: None, title: None, last_active: 0, running: false, desktop: true, host_session_id: Some("local_2b8c3c7b".into()), status: None, transcript: None, host: None, project: None, app_name: None };
+        assert!(crate::wake::needs_turn(&s));
+        let r = decide(&s, true);
+        assert_eq!((r.level, r.text.as_str()), (Level::Later, t("reach.off_desktop")));
+        // whatever the wake setting says: opening it cannot help, so nobody is told it will
+        let p = plain(&s, &r);
+        assert_eq!((p.kind.as_str(), p.title.as_str(), p.detail.as_str()), ("you", t("plain.type_title"), t("plain.claude_desktop")));
+        assert_eq!(p.todo.as_deref(), Some(t("plain.type_todo")));
+        assert_eq!(after_send(&p, "stored", ""), t("plain.sent_type"));
+        // an older machine says "delivered when opened" for the same session: read the same way
+        let old = Reach { level: Level::Later, text: t("reach.off_later").into(), fix: None, mode: None, client: None };
+        assert_eq!(plain(&s, &old).detail, t("plain.claude_desktop"));
+        // started in a terminal: Dispatch starts it again there, and the hook hands the message over
+        s.desktop = false;
+        s.host_session_id = None;
+        assert!(!crate::wake::needs_turn(&s));
+        assert_eq!(decide(&s, true).text, t("reach.off_later"));
+        // running in the app: nothing to do with any of this
+        s.desktop = true;
+        s.host_session_id = Some("local_2b8c3c7b".into());
+        s.running = true;
+        assert!(!crate::wake::needs_turn(&s));
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }

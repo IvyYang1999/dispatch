@@ -104,6 +104,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
     match key {
         // how a message would reach a session
         "reach.off_later" => ("打开它时送到", "Delivered when it is opened"),
+        "reach.off_desktop" => ("有人在 Claude 里对它说一句时送到", "Delivered when someone types in it in Claude"),
         "reach.off_none" => ("收不到：没开着，又没装 hook", "Unreachable: not running, no hook"),
         "reach.noinbox_later" => ("开着，但它的 Claude Code 没开消息入口，要等它下次说话", "No inbox open; at its next turn"),
         "reach.noinbox_none" => ("收不到：开着但没开消息入口，又没装 hook", "Unreachable: no inbox, no hook"),
@@ -178,7 +179,10 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "update.ready" => ("Dispatch {v} 已下载好：下次重开或退出时装上，也可以在设置 → 通用里马上重启更新。", "Dispatch {v} is downloaded: it goes in the next time Dispatch restarts or quits, or restart now in Settings → General."),
         "update.installed" => ("已更新到 Dispatch {v}：窗口都关着时它会自己重开一次，生效。", "Dispatch {v} is installed: it restarts by itself once no window of it is open."),
         "open.no_claude" => ("这台电脑上找不到 claude 命令，没法在终端里接着跑它。请在你开它的地方（终端或 Claude）自己打开它。", "There is no claude command on this computer, so it cannot be started again in a terminal. Open it where you started it (a terminal or Claude)."),
-        "plain.claude_desktop" => ("它没开着。Dispatch 会在 Claude 里把它打开，打开就收到。你不用做什么。", "It is not open. Dispatch opens it in Claude and it gets the message then. Nothing for you to do."),
+        "plain.claude_desktop" => ("它在 Claude 里没在运行。Dispatch 没法替它开始一轮，在 Claude 里打开它也不会：要有人在里面说一句话，它才会收到这条消息。", "It is not running in Claude. Dispatch cannot start a turn for it, and opening it in Claude does not either: it gets the message once someone types in it."),
+        "plain.type_title" => ("要有人在 Claude 里对它说一句", "Someone has to type in it"),
+        "plain.type_todo" => ("在 Claude 里打开它，随便说一句，比如「看看 Dispatch 的消息」。", "Open it in Claude and type any line, such as \"check your Dispatch messages\"."),
+        "plain.sent_type" => ("已存好。它要等有人在 Claude 里对它说一句才会收到。", "Saved. It gets the message once someone types in it in Claude."),
         "plain.claude_terminal" => ("它没开着。Dispatch 会开一个终端窗口接着跑它，跑起来就收到。你不用做什么。", "It is not open. Dispatch starts it again in a Terminal window and it gets the message then. Nothing for you to do."),
         "plain.you_title" => ("要你打开它", "You need to open it"),
         "plain.codex_handed" => ("你已把它交还给 Codex：它在 Codex 里开着的话，十秒内收到；没开着，Dispatch 不会自动打开它，要你在 Codex 里打开它才会收到。", "You handed it back to Codex: if it is open in Codex, it gets the message within ten seconds; if not, Dispatch will not open it by itself, and it gets the message once you open it in Codex."),
@@ -217,6 +221,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "stage.cancelled" => ("已取消", "Cancelled"),
         "stage.queued_until" => ("等待中 · 截止 {t}", "Waiting · until {t}"),
         "stage.wait_open" => ("等它下次打开 · 截止 {t}", "When next opened · until {t}"),
+        "stage.wait_type" => ("等有人在 Claude 里对它说一句 · 截止 {t}", "When someone types in it in Claude · until {t}"),
         "stage.wait_turn_end" => ("本轮结束时递进去 · 截止 {t}", "Handed over when its turn ends · until {t}"),
         "stage.wait_speak" => ("等它下次开口 · 截止 {t}", "At its next turn · until {t}"),
         "stage.wait_codex" => ("待接通 · 截止 {t}", "Waiting to connect · until {t}"),
