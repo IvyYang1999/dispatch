@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -215,6 +215,168 @@ export function ContactEditor({ target, onClose, onSaved }: { target: EditTarget
         {err && <div className="notice">{err}</div>}
         <div className="sheet__foot">
           {target.contact && <button className="btn btn--ghost btn--danger" disabled={busy} onClick={remove}>{t('editor.remove')}</button>}
+          <span className="bar__spacer" />
+          <button className="btn btn--ghost" onClick={onClose}>{t('action.cancel')}</button>
+          <button className="btn btn--primary" disabled={busy} onClick={save}>{t('action.save')}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** A team's picture: its image, else its emoji on its color, else its initial on a color of its
+ *  own. A rounded square, where a session's is round. */
+export function TeamAvatar({ name, pic, size = 28 }: { name: string; pic?: TeamPicture | null; size?: number }) {
+  const box = { width: size, height: size }
+  if (pic?.image) return <img className="avatar avatar--team avatar--img" src={pic.image} alt="" draggable={false} style={{ ...box, background: pic.color ?? undefined }} />
+  const emoji = pic?.emoji || leadingEmoji(name)
+  if (emoji) {
+    return (
+      <span className="avatar avatar--team avatar--emoji" style={{ ...box, fontSize: size * 0.58, background: pic?.color ?? `hsl(${hue(plain(name))} 40% 92%)` }}>
+        {emoji}
+      </span>
+    )
+  }
+  return (
+    <span className="avatar avatar--team" style={{ ...box, fontSize: size * 0.46, background: pic?.color ?? `hsl(${hue(name)} 38% 56%)` }}>
+      {initial(name)}
+    </span>
+  )
+}
+
+/** A team picture travels with the teams to the paired machines, so an image is cut to a small
+ *  square first: a PNG when it may be see-through and stays small, else a JPEG. */
+const PICTURE_SIDE = 128
+const PICTURE_MAX = 60_000
+async function squareImage(file: File): Promise<string> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const side = Math.min(img.naturalWidth, img.naturalHeight)
+    if (!side) throw new Error('empty image')
+    const draw = (opaque: boolean) => {
+      const c = document.createElement('canvas')
+      c.width = c.height = PICTURE_SIDE
+      const g = c.getContext('2d')
+      if (!g) throw new Error('no canvas')
+      g.imageSmoothingQuality = 'high'
+      if (opaque) {
+        g.fillStyle = '#fff'
+        g.fillRect(0, 0, PICTURE_SIDE, PICTURE_SIDE)
+      }
+      g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, PICTURE_SIDE, PICTURE_SIDE)
+      return c
+    }
+    if (file.type !== 'image/jpeg') {
+      const png = draw(false).toDataURL('image/png')
+      if (png.length <= PICTURE_MAX) return png
+    }
+    for (const q of [0.88, 0.75, 0.6]) {
+      const jpg = draw(true).toDataURL('image/jpeg', q)
+      if (jpg.length <= PICTURE_MAX) return jpg
+    }
+    throw new Error('image too large')
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+const TEAM_EMOJI = ['🚀', '🛠️', '🧪', '📦', '🎨', '📊', '🌐', '🔍', '📝', '🧠', '🤝', '⚡', '🎯', '💬', '📣', '🏠']
+
+/** Pick a team's picture: an emoji on a color, or an image of the user's own. */
+function TeamPictureSheet({ team, onClose, onSaved }: { team: Team; onClose: () => void; onSaved: () => void }) {
+  useLang()
+  const [emoji, setEmoji] = useState(team.avatar?.emoji ?? '')
+  const [color, setColor] = useState(team.avatar?.color ?? '')
+  const [image, setImage] = useState(team.avatar?.image ?? '')
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [onClose])
+  // an image hides the emoji: picking an emoji goes back to it
+  const chooseEmoji = (x: string) => {
+    setEmoji(x)
+    if (x) setImage('')
+  }
+  const upload = async (f: File | undefined) => {
+    if (!f) return
+    setErr(null)
+    try {
+      setImage(await squareImage(f))
+    } catch {
+      setErr(t('teams.picture.badImage'))
+    }
+  }
+  const save = async () => {
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    try {
+      await api.teamPicture(team.id, { emoji: emoji.trim() || null, color: color || null, image: image || null })
+      onSaved()
+      onClose()
+    } catch (e) {
+      setErr(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const preview: TeamPicture = { emoji: emoji.trim() || null, color: color || null, image: image || null }
+  return (
+    <div className="sheet" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet__card" role="dialog" aria-label={t('teams.picture.title')}>
+        <div className="sheet__head">
+          <TeamAvatar name={team.name} pic={preview} size={48} />
+          <div className="sheet__title">
+            <span>{t('teams.picture.title')}</span>
+            <span className="sheet__sub">{team.name}</span>
+          </div>
+        </div>
+        <div className="field">
+          <span className="field__label">{t('teams.picture.emoji')}</span>
+          <div className="picks">
+            <input className="input input--emoji" placeholder={leadingEmoji(team.name) ?? '🙂'} value={emoji} onChange={(e) => chooseEmoji(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+            {TEAM_EMOJI.map((x) => (
+              <button key={x} className="pick" data-on={(!image && emoji === x) || undefined} onClick={() => chooseEmoji(emoji === x && !image ? '' : x)}>{x}</button>
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <span className="field__label">{t('teams.picture.color')}</span>
+          <div className="picks">
+            <button className="swatch swatch--auto" data-on={!color || undefined} title={t('editor.auto')} onClick={() => setColor('')}>A</button>
+            {SWATCHES.map((c) => (
+              <button key={c} className="swatch" data-on={color === c || undefined} style={{ background: c }} onClick={() => setColor(c)} />
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <span className="field__label">{t('teams.picture.image')}</span>
+          <div className="picks">
+            <button className="btn btn--small" onClick={() => file.current?.click()}>{image ? t('teams.picture.replace') : t('teams.picture.upload')}</button>
+            {image && <button className="btn btn--ghost btn--small" onClick={() => setImage('')}>{t('teams.picture.removeImage')}</button>}
+            <input
+              ref={file}
+              type="file"
+              accept="image/png,image/jpeg,image/gif,image/webp,image/heic"
+              hidden
+              onChange={(e) => {
+                void upload(e.target.files?.[0])
+                e.target.value = ''
+              }}
+            />
+          </div>
+          <span className="tp__hint">{t('teams.picture.imageNote')}</span>
+        </div>
+        <div className="teams__note">{t('teams.picture.sync')}</div>
+        {err && <div className="notice">{err}</div>}
+        <div className="sheet__foot">
           <span className="bar__spacer" />
           <button className="btn btn--ghost" onClick={onClose}>{t('action.cancel')}</button>
           <button className="btn btn--primary" disabled={busy} onClick={save}>{t('action.save')}</button>
@@ -2292,7 +2454,7 @@ function TeamSheet({ what, onClose }: { what: TeamSheetFor; onClose: () => void 
 
 /** One member of a team. A session that is gone stays listed, faint, until the user removes it.
  *  Under its name, the last thing it was asked, when this machine has its record. */
-function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; onRemove: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
+function TeamMemberRow({ m, onRemove, onEdit, onCompose, onOpenPage }: { m: TeamMember; onRemove: () => void; onEdit: (target: EditTarget) => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void }) {
   const s = m.session
   const name = s?.name ?? m.name
   const off = m.state === 'gone' ? t('teams.state.gone') : m.state === 'away' ? t('teams.state.away', { machine: m.machine ?? '' }) : m.state === 'unpaired' ? t('teams.state.unpaired') : ''
@@ -2326,6 +2488,11 @@ function TeamMemberRow({ m, onRemove, onCompose, onOpenPage }: { m: TeamMember; 
         <span className="tmember__state" title={off}>{off}</span>
       )}
       <span className="tmember__acts">
+        {s && (
+          <button className="btn btn--ghost btn--icon" title={t('teams.members.edit')} aria-label={t('teams.members.edit')} onClick={() => onEdit({ address: addressOf(s), name: s.app_name ?? s.name, contact: s.provisional ? null : s.contact, about: s.about, avatar: s.avatar })}>
+            <Icon name="edit" size={14} />
+          </button>
+        )}
         {s && (
           <button className="btn btn--ghost btn--small btn--with-icon" onClick={() => onCompose(addressOf(s))}>
             <Icon name="write" size={13} />
@@ -2483,7 +2650,7 @@ function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispa
 
 /** What a team is for, in one line, and what every member should know. Kept as typed until
  *  saved; what another machine changes meanwhile comes in only while nothing is typed. */
-function TeamAboutForm({ team, onSaved }: { team: Team; onSaved: () => void }) {
+function TeamAboutForm({ team, onSaved, onPicture }: { team: Team; onSaved: () => void; onPicture: () => void }) {
   useLang()
   const [about, setAbout] = useState(team.about ?? '')
   const [brief, setBrief] = useState(team.brief ?? '')
@@ -2512,6 +2679,13 @@ function TeamAboutForm({ team, onSaved }: { team: Team; onSaved: () => void }) {
   return (
     <div className="tp__body">
       <section className="sp__card tp__form">
+        <div className="field">
+          <span className="field__label">{t('teams.picture')}</span>
+          <span className="tp__picrow">
+            <TeamAvatar name={team.name} pic={team.avatar} size={32} />
+            <button className="btn btn--small" onClick={onPicture}>{t('teams.picture.change')}</button>
+          </span>
+        </div>
         <label className="field">
           <span className="field__label">{t('teams.about.label')}</span>
           <input
@@ -2569,6 +2743,8 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
   const [adding, setAdding] = useState(false)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [picturing, setPicturing] = useState(false)
+  const [editing, setEditing] = useState<EditTarget | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const load = useCallback(() => {
     api.teamsView().then(setView).catch((e) => setMsg(String(e)))
@@ -2649,6 +2825,9 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
             </div>
           )}
           <div className="tp__head">
+            <button className="tp__pic" title={t('teams.picture.edit')} aria-label={t('teams.picture.edit')} onClick={() => setPicturing(true)}>
+              <TeamAvatar name={team.name} pic={team.avatar} size={36} />
+            </button>
             <div className="tp__faces" title={team.members.map((m) => plain(m.session?.name ?? m.name)).join('\n')}>
               {team.members.slice(0, 8).map((m) => (
                 <span key={m.key} className="tp__face" data-off={!m.session || undefined}>
@@ -2674,20 +2853,23 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
               <div className="card">
                 <div className="team__members">
                   {team.members.map((m) => (
-                    <TeamMemberRow key={m.key} m={m} onRemove={() => act(() => api.teamRemove(team.id, m.key))} onCompose={onCompose} onOpenPage={onOpenPage} />
+                    <TeamMemberRow key={m.key} m={m} onRemove={() => act(() => api.teamRemove(team.id, m.key))} onEdit={setEditing} onCompose={onCompose} onOpenPage={onOpenPage} />
                   ))}
                   {team.members.length === 1 && <div className="team__note">{t('teams.one_left')}</div>}
                 </div>
               </div>
               <div className="tp__row">
                 <button className="btn btn--small" onClick={() => setAdding(true)}>{t('teams.add')}</button>
+                <span className="tp__hint">{t('teams.members.editHint')}</span>
               </div>
             </div>
           )}
-          {tab === 'about' && <TeamAboutForm key={team.id} team={team} onSaved={load} />}
+          {tab === 'about' && <TeamAboutForm key={team.id} team={team} onSaved={load} onPicture={() => setPicturing(true)} />}
         </div>
       )}
       {adding && team && <TeamSheet what={{ kind: 'add', team }} onClose={closeSheet} />}
+      {picturing && team && <TeamPictureSheet team={team} onClose={() => setPicturing(false)} onSaved={() => { load(); onChanged() }} />}
+      {editing && <ContactEditor target={editing} onClose={() => setEditing(null)} onSaved={(text) => { if (text) setMsg(text); load(); onChanged() }} />}
     </>
   )
 }
@@ -2696,6 +2878,7 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
 function TeamRow({ team, onOpen }: { team: Team; onOpen: () => void }) {
   return (
     <button className="trow" onClick={onOpen}>
+      <TeamAvatar name={team.name} pic={team.avatar} size={34} />
       <span className="trow__main">
         <span className="trow__line">
           <span className="team__name" title={team.name}>{team.name}</span>
@@ -2732,7 +2915,8 @@ function versionLines(mine: Team[], other: Team[]): { id: string; name: string; 
     const there = other.find((o) => o.id === tm.id)
     const keys = (x: Team) => x.members.map((m) => m.key).sort().join('\n')
     const said = (x: Team) => `${x.about ?? ''}\n${x.brief ?? ''}`
-    const note = !there ? t('teams.conflict.only') : keys(there) !== keys(tm) ? t('teams.conflict.members') : there.name !== tm.name ? t('teams.conflict.renamed') : said(there) !== said(tm) ? t('teams.conflict.brief') : null
+    const pic = (x: Team) => JSON.stringify(x.avatar ?? null)
+    const note = !there ? t('teams.conflict.only') : keys(there) !== keys(tm) ? t('teams.conflict.members') : there.name !== tm.name ? t('teams.conflict.renamed') : said(there) !== said(tm) ? t('teams.conflict.brief') : pic(there) !== pic(tm) ? t('teams.conflict.picture') : null
     return { id: tm.id, name: tm.name, n: tm.members.length, note }
   })
 }
@@ -2780,6 +2964,7 @@ function ProposalCard({ p, onReview, onDecline }: { p: TeamProposal; onReview: (
   return (
     <div className="card team">
       <div className="team__head team__head--top">
+        <TeamAvatar name={p.team?.name ?? p.name} pic={p.team ? p.team.avatar : p.avatar} size={30} />
         <div className="team__main">
           <span className="team__name" title={proposalTitle(p)}>{proposalTitle(p)}</span>
           {p.why && <span className="team__why">{t('teams.proposal.why', { why: p.why })}</span>}
@@ -2850,6 +3035,20 @@ function ProposalSheet({ p, onClose, onAccepted }: { p: TeamProposal; onClose: (
         {p.team && p.name && row(t('teams.proposal.rename'), text(p.name))}
         {p.add.length > 0 && row(p.team ? t('teams.proposal.add') : t('teams.proposal.members'), <div className="team__chips">{p.add.map((m) => <MateChip key={m.key} m={m} />)}</div>)}
         {p.remove.length > 0 && row(t('teams.proposal.remove'), <div className="team__chips">{p.remove.map((m) => <span key={m.key} className="tprop__out"><MateChip m={m} /></span>)}</div>)}
+        {p.picture &&
+          row(
+            t('teams.proposal.picture'),
+            <span className="tprop__pic">
+              {p.team && (
+                <>
+                  <TeamAvatar name={p.team.name} pic={p.team.avatar} size={28} />
+                  <span className="tprop__arrow">→</span>
+                </>
+              )}
+              <TeamAvatar name={p.name || p.team?.name || ''} pic={p.avatar} size={28} />
+              {!p.avatar && <span className="tprop__text tprop__text--faint">{t('teams.proposal.pictureCleared')}</span>}
+            </span>,
+          )}
         {p.about !== null && row(t('teams.proposal.about'), text(p.about))}
         {p.brief !== null && row(t('teams.proposal.brief'), p.brief ? <div className="tprop__brief">{p.brief}</div> : text(''))}
         <div className="teams__note">{t('teams.proposal.note')}</div>
@@ -3595,6 +3794,7 @@ export function App() {
           {/* every team, under Teams: each opens its own page */}
           {sideTeams.map((tm) => (
             <button key={tm.id} className="nav nav--sub" data-active={(screen === 'team' && teamId === tm.id) || undefined} title={tm.name} onClick={() => openTeam(tm.id)}>
+              <TeamAvatar name={tm.name} pic={tm.avatar} size={16} />
               <span className="nav__label">{tm.name}</span>
               <span className="nav__n">{tm.n}</span>
             </button>

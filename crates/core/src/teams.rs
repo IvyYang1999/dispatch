@@ -55,6 +55,9 @@ pub struct Team {
     /// Each member is given it with its teams (`dispatch_whoami`) and with the channel.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub brief: String,
+    /// The team's picture, when the user picked one: else its initial on a color of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Picture>,
     /// What a newer version keeps about a team, kept as it is: a machine that does not know it
     /// yet hands it on unchanged instead of dropping it.
     #[serde(flatten)]
@@ -89,6 +92,50 @@ fn trimmed(mut v: Vec<i64>) -> Vec<i64> {
         v.drain(..v.len() - LINEAGE_MAX);
     }
     v
+}
+
+/// A team's picture: an emoji on a background color, or a small image the user chose (which
+/// wins when there is one). It travels with the book to the paired machines, so the image is
+/// kept small: the app scales it down to a square of a few kilobytes before it gets here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Picture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// A `data:image/png;base64,…` or `data:image/jpeg;base64,…` URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// The longest image a picture holds, in characters of its data URL (about 45 KB of image).
+pub const IMAGE_MAX: usize = 60_000;
+
+impl Picture {
+    /// Trimmed and checked: one emoji (a few code points), a `#rrggbb` color, a small PNG or
+    /// JPEG; None when all are empty.
+    pub fn clean(self) -> Result<Option<Picture>> {
+        let emoji = self.emoji.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+        if emoji.as_ref().is_some_and(|e| e.chars().count() > 12) {
+            return Err(anyhow!("the picture is longer than one emoji"));
+        }
+        let color = self.color.map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty());
+        if color.as_ref().is_some_and(|c| c.len() != 7 || !c.starts_with('#') || !c[1..].chars().all(|x| x.is_ascii_hexdigit())) {
+            return Err(anyhow!("a color is written #rrggbb"));
+        }
+        let image = self.image.map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+        if let Some(i) = &image {
+            let data = i.strip_prefix("data:image/png;base64,").or_else(|| i.strip_prefix("data:image/jpeg;base64,"));
+            if !data.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')) {
+                return Err(anyhow!("a team's image is a PNG or JPEG"));
+            }
+            if i.len() > IMAGE_MAX {
+                return Err(anyhow!("the image is too large: pick a smaller one"));
+            }
+        }
+        Ok((emoji.is_some() || color.is_some() || image.is_some()).then_some(Picture { emoji, color, image }))
+    }
 }
 
 /// A team has at most this many members, and a name at most this long.
@@ -196,6 +243,13 @@ impl Book {
     pub fn rename(&mut self, id: &str, name: &str) -> Result<()> {
         let name = clean_name(name)?;
         self.team_mut(id)?.name = name;
+        Ok(())
+    }
+
+    /// Give a team its picture; an empty one takes it away.
+    pub fn picture(&mut self, id: &str, picture: Picture) -> Result<()> {
+        let picture = picture.clean()?;
+        self.team_mut(id)?.avatar = picture;
         Ok(())
     }
 
@@ -636,6 +690,31 @@ mod tests {
         assert_eq!(read.teams[0].rest["folders"]["|"], "/code/shop");
         let again: Book = serde_json::from_str(&serde_json::to_string(&from_wire(&to_wire(&read, "air"), "mini")).unwrap()).unwrap();
         assert_eq!(again.teams[0].rest, read.teams[0].rest);
+    }
+
+    #[test]
+    fn a_team_has_a_picture_of_its_own_that_goes_with_it() {
+        let mut book = Book::default();
+        let id = book.create("Shop", vec![member("|a"), member("mini|b")]).unwrap();
+        let pic = |e: &str, c: &str, i: &str| Picture { emoji: Some(e.into()), color: Some(c.into()), image: Some(i.into()) };
+        assert!(book.picture(&id, pic("🛒", "blue", "")).is_err(), "a color is #rrggbb");
+        assert!(book.picture(&id, pic(&"🛒".repeat(13), "", "")).is_err(), "one emoji");
+        assert!(book.picture(&id, pic("", "", "https://example.com/a.png")).is_err(), "an image is in the book, not fetched");
+        assert!(book.picture(&id, pic("", "", "data:image/svg+xml;base64,PHN2Zz4=")).is_err(), "a PNG or a JPEG");
+        assert!(book.picture(&id, pic("", "", &format!("data:image/png;base64,{}", "A".repeat(IMAGE_MAX)))).is_err(), "a small one");
+        book.picture(&id, pic(" 🛒 ", "#0090FF", " data:image/jpeg;base64,/9j/AA== ")).unwrap();
+        let shop = book.team(&id).unwrap().avatar.clone().unwrap();
+        assert_eq!((shop.emoji.as_deref(), shop.color.as_deref(), shop.image.as_deref()), (Some("🛒"), Some("#0090ff"), Some("data:image/jpeg;base64,/9j/AA==")));
+        // it goes to the other machine with the team
+        let there = from_wire(&to_wire(&book, "air"), "mini");
+        assert_eq!(there.teams[0].avatar, Some(shop));
+        // an empty picture takes it away, and a team without one writes none
+        book.picture(&id, pic(" ", "", "")).unwrap();
+        assert_eq!(book.team(&id).unwrap().avatar, None);
+        assert!(!serde_json::to_string(&book).unwrap().contains("avatar"));
+        // a machine that does not know pictures yet hands one on as it is
+        let older: Team = serde_json::from_str(r#"{"id":"t-1","name":"x","avatar":{"emoji":"🛒"}}"#).unwrap();
+        assert_eq!(older.avatar.and_then(|a| a.emoji).as_deref(), Some("🛒"));
     }
 
     /// Two machines' books: one replaces the other only when it was made from it. Changed on

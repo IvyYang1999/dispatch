@@ -9,6 +9,13 @@ export interface Look {
   bot_shape?: string | null
   bot_color?: string | null
 }
+/** A team's picture: an emoji on a `#rrggbb` background, or a small image (a data URL), which
+ *  wins when there is one. */
+export interface TeamPicture {
+  emoji?: string | null
+  color?: string | null
+  image?: string | null
+}
 export interface Reach {
   level: ReachLevel
   text: string
@@ -380,6 +387,8 @@ export interface Team {
   about?: string
   /** What every member should know; members are given it with their teams. */
   brief?: string
+  /** The picture the user chose; none: its initial on a color of its own. */
+  avatar?: TeamPicture | null
   members: TeamMember[]
 }
 /** A team as the sidebar lists it. */
@@ -387,6 +396,7 @@ export interface TeamItem {
   id: string
   name: string
   n: number
+  avatar?: TeamPicture | null
 }
 /** One message in a team's activity: a channel post, or one member writing another. */
 export interface TeamEntry {
@@ -433,7 +443,7 @@ export interface TeamProposal {
   from: TeamMember
   /** In its own words: why. */
   why: string
-  team: { id: string; name: string; about: string; brief: string; n: number } | null
+  team: { id: string; name: string; about: string; brief: string; avatar?: TeamPicture | null; n: number } | null
   /** A new team's name, or a new name for `team` (empty: unchanged). */
   name: string
   /** Sessions to put in; for a new team, all its members. */
@@ -442,6 +452,9 @@ export interface TeamProposal {
   /** A new introduction or brief; null: unchanged. */
   about: string | null
   brief: string | null
+  /** Whether it gives the team a new picture: `avatar` (null: the team's own initial again). */
+  picture?: boolean
+  avatar?: TeamPicture | null
 }
 export interface TeamsView {
   teams: Team[]
@@ -564,6 +577,7 @@ export const api = {
   teamCreate: (name: string, members: { key: string; name: string }[]) => invoke<string>('team_create', { name, members }),
   teamRename: (id: string, name: string) => invoke<void>('team_rename', { id, name }),
   teamDescribe: (id: string, about: string, brief: string) => invoke<void>('team_describe', { id, about, brief }),
+  teamPicture: (id: string, picture: TeamPicture) => invoke<void>('team_picture', { id, picture }),
   teamActivity: (team: string, limit?: number) => invoke<TeamActivity>('team_activity', { team, limit: limit ?? null }),
   teamDelete: (id: string) => invoke<void>('team_delete', { id }),
   teamAdd: (id: string, member: { key: string; name: string }) => invoke<void>('team_add', { id, member }),

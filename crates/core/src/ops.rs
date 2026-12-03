@@ -251,7 +251,7 @@ pub fn teams() -> Value {
         });
         json!({ "key": m.key, "name": name, "state": state, "machine": peer.map(|p| p.name.clone()), "session": session })
     };
-    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
     // which repository a session works in: read here for this machine's, as told for another's
     let repo = |s: &Session| match &s.host {
         None => s.cwd.as_deref().and_then(crate::repo::digest),
@@ -262,7 +262,7 @@ pub fn teams() -> Value {
     let conflicts: Vec<Value> = crate::teams::conflicts()
         .iter()
         .map(|c| {
-            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
             json!({ "peer": c.peer, "machine": peers.iter().find(|p| p.id == c.peer).map(|p| p.name.clone()).unwrap_or_else(|| c.peer.clone()), "at": c.at, "mine_updated": book.updated, "theirs_updated": c.theirs.updated, "theirs": theirs })
         })
         .collect();
@@ -271,11 +271,14 @@ pub fn teams() -> Value {
         .iter()
         .map(|p| {
             let team = p.team.as_deref().and_then(|id| book.team(id));
+            let pic = crate::proposals::picture(&book, p).ok().flatten();
             json!({
                 "id": p.id, "at": p.at, "from": member(&p.from), "why": p.why,
-                "team": team.map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "brief": t.brief, "n": t.members.len() })),
+                "team": team.map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "brief": t.brief, "avatar": t.avatar, "n": t.members.len() })),
                 "name": p.name, "add": p.add.iter().map(&member).collect::<Vec<_>>(), "remove": p.remove.iter().map(&member).collect::<Vec<_>>(),
                 "about": p.about, "brief": p.brief,
+                // the picture it gives the team (null: the team's own initial again)
+                "picture": pic.is_some(), "avatar": pic.flatten(),
             })
         })
         .collect();
@@ -333,6 +336,9 @@ pub struct TeamProposal {
     pub remove: Vec<String>,
     pub about: Option<String>,
     pub brief: Option<String>,
+    /// The team's picture: an emoji and a background color (`#rrggbb`); empty clears either.
+    pub emoji: Option<String>,
+    pub color: Option<String>,
     pub why: Option<String>,
 }
 
@@ -385,6 +391,8 @@ pub fn propose_team(req: TeamProposal) -> Result<Value> {
         remove,
         about: req.about,
         brief: req.brief,
+        emoji: req.emoji,
+        color: req.color,
         why: req.why.unwrap_or_default(),
         ..Default::default()
     })?;
@@ -413,6 +421,12 @@ fn proposal_json(p: &crate::proposals::Proposal, book: &crate::teams::Book) -> V
     }
     if p.brief.is_some() {
         v["brief_changed"] = json!(true);
+    }
+    if p.emoji.is_some() {
+        v["emoji"] = json!(p.emoji);
+    }
+    if p.color.is_some() {
+        v["color"] = json!(p.color);
     }
     v
 }

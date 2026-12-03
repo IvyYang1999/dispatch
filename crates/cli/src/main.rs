@@ -149,6 +149,12 @@ enum Cmd {
         /// What every member should know
         #[arg(long)]
         brief: Option<String>,
+        /// One emoji for the team's picture ("" takes it away)
+        #[arg(long)]
+        emoji: Option<String>,
+        /// The picture's background, #rrggbb ("" for the team's own)
+        #[arg(long)]
+        color: Option<String>,
         /// One line for the user: why you propose it
         #[arg(long)]
         why: Option<String>,
@@ -410,8 +416,8 @@ fn run() -> Result<i32> {
                 }
             }
         }
-        Cmd::Propose { team, name, members, remove, about, brief, why, json } => {
-            let v = dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, why })?;
+        Cmd::Propose { team, name, members, remove, about, brief, emoji, color, why, json } => {
+            let v = dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, emoji, color, why })?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {

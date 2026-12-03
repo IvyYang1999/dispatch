@@ -159,8 +159,9 @@ the command refuses it.
   message still says whether the user saw it. When the user asks you to set
   up or change a team, propose it with `dispatch_propose_team` (without MCP,
   `dispatch propose --name "<team>" -m me -m <session> --why "<line>"`; add
-  `--team <team>` to change one): name, members, and the introduction and
-  brief if they told you what the team is for. Then tell them to accept it
+  `--team <team>` to change one): name, members, the introduction and brief
+  if they told you what the team is for, and a picture (`emoji` on a
+  background `color`) if they asked for one. Then tell them to accept it
   under Teams in Dispatch; nothing changes until they do. Never propose a team
   on your own, and do not propose the same thing twice: `dispatch_whoami`
   shows what became of yours under `proposals`.
