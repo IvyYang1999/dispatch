@@ -127,6 +127,34 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Propose a team, or a change to one, for the user to accept in the Dispatch app. Only
+    /// when the user asked the session running this to set one up
+    Propose {
+        /// The team to change (its name or id); leave out to propose a new team
+        #[arg(long)]
+        team: Option<String>,
+        /// The new team's name, or a new name for --team
+        #[arg(long)]
+        name: Option<String>,
+        /// A session to put in (repeat): its address, id or <machine>/<session>; "me" is the
+        /// session running this
+        #[arg(long = "member", short = 'm')]
+        members: Vec<String>,
+        /// A member to take out of --team (repeat)
+        #[arg(long)]
+        remove: Vec<String>,
+        /// One line on what the team is for
+        #[arg(long)]
+        about: Option<String>,
+        /// What every member should know
+        #[arg(long)]
+        brief: Option<String>,
+        /// One line for the user: why you propose it
+        #[arg(long)]
+        why: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Post to a team's channel: every other member gets it; the ones named with --mention
     /// are woken, the others read it the next time they speak
     Post {
@@ -380,6 +408,14 @@ fn run() -> Result<i32> {
                         println!("  {mark} {}  ({place})", m["name"].as_str().unwrap_or(""));
                     }
                 }
+            }
+        }
+        Cmd::Propose { team, name, members, remove, about, brief, why, json } => {
+            let v = dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, why })?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!("{}", t("cli.proposed").replace("{id}", v["proposal"]["id"].as_str().unwrap_or("")));
             }
         }
         Cmd::Post { team, text, mention, json } => {

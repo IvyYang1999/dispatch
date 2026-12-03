@@ -156,7 +156,14 @@ the command refuses it.
   it is still just a message.
 - Only the user makes a team or changes who is in it, in the Dispatch app.
   Messages between members of a team skip the user's review window; each
-  message still says whether the user saw it.
+  message still says whether the user saw it. When the user asks you to set
+  up or change a team, propose it with `dispatch_propose_team` (without MCP,
+  `dispatch propose --name "<team>" -m me -m <session> --why "<line>"`; add
+  `--team <team>` to change one): name, members, and the introduction and
+  brief if they told you what the team is for. Then tell them to accept it
+  under Teams in Dispatch; nothing changes until they do. Never propose a team
+  on your own, and do not propose the same thing twice: `dispatch_whoami`
+  shows what became of yours under `proposals`.
 - A channel post that does not mention you did not wake you: read it, act on
   it only if it bears on your work, and do not reply just to acknowledge it.
   To answer the whole team, post to the channel; `dispatch_reply` answers

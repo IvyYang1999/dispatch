@@ -14,7 +14,8 @@
 //!
 //! Only the user makes or changes a team, in the app: a session that could put itself into
 //! one would be granting itself the right to write unseen. Dispatch suggests teams
-//! (`suggestions`: sessions lately at work on the same thing) and never makes one.
+//! (`suggestions`: sessions lately at work on the same thing) and never makes one. A session
+//! the user asked to set up a team proposes it (`proposals`), and the user accepts or declines.
 //!
 //! Stored in `teams.json` in the store folder. Paired machines keep one book between them
 //! (`peer::sync_teams`, `meet`): a book made from the other machine's replaces it there. When
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Member {
     /// `<machine>|<session id>`, the machine empty for this one.
     pub key: String,

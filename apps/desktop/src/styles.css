@@ -773,6 +773,17 @@ button.setup__head:hover { background: var(--row-hover); }
 .sheet__card--team { width: 480px; max-height: calc(100vh - 32px); }
 .sheet__card--team > * { flex: none; }
 .sheet__card--team > .tpick { flex: 1 1 auto; min-height: 0; }
+/* a session's proposal: each change on a line of its own, the brief scrolling inside its box */
+.tprop__why { font-size: 12.5px; line-height: 1.45; color: var(--text); }
+.tprop__row { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tprop__row .team__chips { margin-top: 1px; }
+.tprop__text { font-size: 13px; line-height: 1.45; color: var(--text-strong); overflow-wrap: anywhere; }
+.tprop__text--faint { color: var(--text-faint); }
+.tprop__brief { max-height: 150px; overflow-y: auto; padding: 7px 10px; border-radius: 7px; background: var(--tag); font-size: 12.5px; line-height: 1.5; color: var(--text-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet__card--team > .tprop__brief, .sheet__card--team > .tprop__row:has(.tprop__brief) { flex: 0 1 auto; min-height: 0; }
+/* a member the proposal takes out: struck through */
+.tprop__out .tchip { opacity: 0.75; }
+.tprop__out .tchip__name { text-decoration: line-through; }
 .tpick__chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 52px; overflow-y: auto; }
 .tpick__list { flex: 1 1 auto; min-height: 96px; max-height: 260px; overflow-y: auto; margin: 0 -6px; }
 .tpick__row { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 4px 6px; border-radius: 6px; }
