@@ -1251,6 +1251,7 @@ mod tests {
             from_harness: None,
             signature: None,
             review: None,
+            channel: None,
         };
         let a_store = Store::at(a_root.clone());
         let mut mine = letter.clone();

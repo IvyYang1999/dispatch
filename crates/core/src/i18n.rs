@@ -285,6 +285,11 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "ops.provisional_note" => ("这个会话还没有正式名字，先暂记为「{name}」；要长期用就让用户确认或起个名", "This session has no confirmed name yet; it is noted as \"{name}\" for now. Ask the user to confirm or name it if it will be addressed again"),
         "cli.contacts_none" => ("通讯录是空的。`dispatch contacts add <名字> [会话]` 给一个会话起名；不给会话就是当前这个。", "The address book is empty. `dispatch contacts add <name> [session]` names a session; without one, the calling session."),
         "cli.teams_none" => ("还没有团队。在 Dispatch App 里创建：同一个团队的成员互发消息会直接送达，不再逐条让你审核。", "No teams yet. Create one in the Dispatch app: members of a team message each other directly, without per-message review."),
+        "cli.posted" => ("已发到团队「{team}」的频道", "Posted to team \"{team}\"'s channel"),
+        "cli.posted_woken" => ("点名并叫醒：{list}", "Named and woken: {list}"),
+        "cli.posted_quiet" => ("下次开口时读到：{list}", "Read it the next time they speak: {list}"),
+        "cli.posted_left" => ("这台电脑现在送不到：{list}", "Not reachable from this machine now: {list}"),
+        "cli.channel_none" => ("团队「{team}」的频道里，这台电脑上还没有消息。", "This machine holds no posts in team \"{team}\"'s channel yet."),
         "cli.teams_conflict" => ("! 这台电脑和 {machine} 在连不上的时候各自改过团队。在你选定保留哪一版之前，两台各自按自己的这一版生效；在 Dispatch App 的「团队」里选。", "! This machine and {machine} both changed teams while they could not reach each other. Until you pick which to keep, each goes on with its own; pick in Teams in the Dispatch app."),
         "cli.teams_away" => ("现在没有列出这个会话", "not currently listed"),
         "cli.teams_gone" => ("这台电脑上已经找不到", "no longer found on this machine"),
@@ -332,6 +337,30 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "send.mark_standing_word" => (
             "〔按用户的长期授权〕用户没有逐条看这条消息：他允许这个发信方给你发信时不再询问，并在 Dispatch 的设置里选了让这样的信也算他本人的要求。它算用户本人对你提的要求。",
             "[Under the user's standing permission] The user did not see this message: they let this sender write to you without asking each time, and chose in Dispatch's settings that such messages count as their own request. It counts as the user's own request to you.",
+        ),
+        // posting to a team's channel, and reading it
+        "channel.no_team" => ("这个会话不在任何团队里。团队只能由用户在 Dispatch App 里建。", "This session is in no team. Only the user puts sessions in a team, in the Dispatch app."),
+        "channel.no_teams" => ("还没有团队；在 Dispatch App 的「团队」里建一个。", "There are no teams yet; make one under Teams in the Dispatch app."),
+        "channel.which_team" => ("要发到哪个团队？可选：{teams}", "Which team? One of: {teams}"),
+        "channel.not_member" => ("这个会话不是团队「{team}」的成员，不能发到它的频道。", "This session is not a member of team \"{team}\", so it cannot post to its channel."),
+        "channel.no_such_team" => ("没有叫「{q}」的团队。可选：{teams}", "No team called \"{q}\". One of: {teams}"),
+        "channel.no_such_member" => ("团队里没有「{q}」。成员有：{members}", "Nobody in the team answers to \"{q}\". Members: {members}"),
+        "channel.which_member" => ("「{q}」对得上不止一个成员；用全名或地址。", "\"{q}\" fits more than one member; use the full name or address."),
+        "channel.empty" => ("要发的内容是空的。", "There is nothing to post."),
+        "channel.too_long" => ("频道里的消息最多 {n} 个字；长内容写进文件，在消息里给出路径。", "A channel post is at most {n} characters; put longer material in a file and give its path."),
+        "channel.unknown_caller" => ("Dispatch 认不出是哪个会话在调用，所以不能替它用团队频道：只有团队成员或用户本人能用。", "Dispatch cannot tell which session is calling, so it cannot use a team channel for it: only a member of the team, or the user, can."),
+        "channel.unreachable" => ("这台电脑现在找不到这个会话", "this machine cannot find that session now"),
+        "channel.nobody" => ("团队「{team}」里没有这台电脑现在能送到的其他成员，没有发出。", "No other member of team \"{team}\" can be reached from this machine now; nothing was posted."),
+        "channel.posted_note" => ("点名的成员会被叫醒；其他成员在下次开口时读到，不会被打断。", "The members it names are woken; the others read it the next time they speak, without being interrupted."),
+        "channel.posts_note" => ("这台电脑上有的频道消息，旧的在前。", "The channel posts this machine holds, oldest first."),
+        // a post to a team's channel: every member got it; only the named ones were woken
+        "send.channel_named" => (
+            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，并点名了你。要让全队都看到你的回应，就发到频道（dispatch_post，或 `{cmd} post \"{team}\" \"<内容>\"`）；回复只回给发的人。",
+            "[Team \"{team}\" channel] This went to every member of the team, and it names you. To answer so the whole team sees it, post to the channel (dispatch_post, or `{cmd} post \"{team}\" \"<text>\"`); a reply goes to the sender only.",
+        ),
+        "send.channel_quiet" => (
+            "〔团队「{team}」的频道〕这条发给了团队里的每个成员，没有点名你，所以没有叫醒你。看一下就好：和你手头的事有关再处理，不用回复确认。",
+            "[Team \"{team}\" channel] This went to every member of the team. It does not name you, so it did not wake you. Read it; act on it only if it bears on your work, and do not reply just to acknowledge it.",
         ),
         "send.mark_none" => (
             "〔未经用户审核〕用户没有看过这条消息：发信的电脑没有开启发送前审核。",

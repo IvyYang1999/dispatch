@@ -398,6 +398,29 @@ export interface TeamsView {
   suggestions: TeamSuggestion[]
   conflicts?: TeamConflict[]
 }
+/** One post in a team's channel: one dispatch, a copy for each member. */
+export interface ChannelPost {
+  dispatch_id: string
+  from: string
+  from_id: string
+  by_user: boolean
+  created: string
+  body: string
+  named: string[]
+  to: { name: string; status: string; named: boolean }[]
+}
+export interface ChannelView {
+  team: { id: string; name: string }
+  count: number
+  posts: ChannelPost[]
+}
+export interface PostResult {
+  dispatch_id: string
+  team: { id: string; name: string }
+  named: string[]
+  sent: { name: string; address: string; named: boolean; route: string; detail: string }[]
+  left_out: { name: string; why: string }[]
+}
 /** The key a session goes into a team under. */
 export const memberKey = (s: Session) => `${s.host?.id ?? ''}|${s.id.toLowerCase()}`
 
@@ -494,4 +517,6 @@ export const api = {
   teamRemove: (id: string, key: string) => invoke<void>('team_remove', { id, key }),
   teamDismiss: (key: string) => invoke<void>('team_dismiss', { key }),
   teamResolve: (peer: string, keep: 'here' | 'there') => invoke<void>('team_resolve', { peer, keep }),
+  teamPost: (team: string, text: string, mentions: string[]) => invoke<PostResult>('team_post', { team, text, mentions }),
+  teamChannel: (team: string, limit?: number) => invoke<ChannelView>('team_channel', { team, limit: limit ?? null }),
 }

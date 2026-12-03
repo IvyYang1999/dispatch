@@ -799,4 +799,25 @@ button.setup__head:hover { background: var(--row-hover); }
 .tconf__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tconf__n { flex: none; font-size: 11.5px; color: var(--text-faint); }
 .tconf__note { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; background: var(--working-soft); color: var(--text-strong); }
+.tchan { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px 12px 16px; }
+.tchan__head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tchan__title { flex: none; font-size: 12px; font-weight: 600; color: var(--text-strong); }
+.tchan__hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-faint); }
+.tchan__empty { font-size: 12px; line-height: 1.5; color: var(--text-faint); }
+.tchan__older { align-self: flex-start; padding: 0; border: 0; background: none; font-size: 11.5px; color: var(--accent); cursor: pointer; }
+.tpost { display: flex; flex-direction: column; gap: 3px; padding-left: 10px; border-left: 2px solid var(--line); }
+.tpost__meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.tpost__from { font-size: 12px; font-weight: 600; color: var(--text-strong); }
+.tpost__when { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.tpost__at { font-size: 11.5px; color: var(--accent); }
+.tpost .msg__text { font-size: 12.5px; line-height: 1.55; }
+.tchan__compose { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.tchan__input { min-height: 52px; font-size: 12.5px; }
+.tchan__bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tchan__label { flex: none; font-size: 11.5px; color: var(--text-faint); }
+.tchan__chips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.tchan__chip { max-width: 180px; height: 22px; padding: 0 8px; border: 0; border-radius: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--tag); font: inherit; font-size: 11.5px; color: var(--text); cursor: pointer; }
+.tchan__chip:hover { color: var(--text-strong); }
+.tchan__chip[data-on] { background: var(--accent); color: #fff; }
+.tchan__foot { font-size: 11.5px; line-height: 1.45; color: var(--text-faint); }
 .tpick__none { padding: 14px 6px; font-size: 12px; color: var(--text-faint); }

@@ -137,6 +137,7 @@ mod tests {
             from_harness: Some("codex".into()),
             signature: None,
             review: None,
+            channel: None,
             body: "ship it\n".into(),
             path: String::new(),
         }
