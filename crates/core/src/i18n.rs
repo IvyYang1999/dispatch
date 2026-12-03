@@ -167,6 +167,8 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "stage.woken" => ("已帮它打开，等它接收", "Opened for it; waiting for it to take the message"),
         "wait.window_title" => ("有信在等会话打开", "A message is waiting for its session"),
         "share.none_note" => ("这个会话只给出名字：直接写信给它就行，看不到它在做什么。", "This session shares its name only: write to it, but what it does is not shown."),
+        "share.team_nothing_new" => ("它最近几轮里没有你上次看过之后的新内容。要再看一遍，传 all=true。", "Nothing new in its latest rounds since you last looked. Pass all=true to see them again."),
+        "share.team_new_only" => ("只列出你上次看过之后的新几轮；要看最近的全部几轮，传 all=true。", "Only the rounds since you last looked; pass all=true for all of its latest rounds."),
         "share.remote_note" => ("它在另一台电脑上，最近的提问要等以后的版本才能看到。", "It is on another machine; its recent questions are not available here yet."),
         "plain.now_title" => ("马上收到", "Gets it at once"),
         "plain.now" => ("它开着，信一到就能看到。", "It is open and sees the message as soon as it arrives."),
