@@ -352,8 +352,10 @@ export interface WaitItem {
   since: string
   /** The session was already opened for it, by the user or by the app. */
   woken: boolean
-  /** Why it needs the user: remind only is set (ask), opening failed, opened and still waiting (stuck), no way to open it here (manual). */
-  why?: 'handed' | 'ask' | 'failed' | 'stuck' | 'manual'
+  /** Opening it does not help: a Claude app session that is not running takes it once someone types in it. */
+  needs_turn?: boolean
+  /** Why it needs the user: taken back from the app (handed), someone has to type in it (type), remind only is set (ask), opening failed, opened and still waiting (stuck), no way to open it here (manual). */
+  why?: 'handed' | 'type' | 'ask' | 'failed' | 'stuck' | 'manual'
   session: { id: string; name: string; app_name: string | null; harness: string; desktop: boolean; avatar: Look | null; url: string | null }
 }
 

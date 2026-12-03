@@ -5,10 +5,12 @@
 //! Codex app when that app is running: there the user sees it and can type in it. Only when the
 //! Codex app is not running is it run in the background by a Codex of the app's own
 //! (`codex::run_unopened`), which takes its queue as opening it would, with no window, and keeps
-//! the thread to itself meanwhile. Any other session is opened in its own app when it has one
-//! (the Claude app), else in a Terminal window behind the user's windows. It asks the user only
-//! when it cannot: the setting says remind only, opening failed, or the session was opened and
-//! still has not taken the message.
+//! the thread to itself meanwhile. A Claude Code session started in a terminal is started again
+//! in a Terminal window behind the user's windows. One the Claude app keeps is not opened: the
+//! app's link only shows it and starts no turn, and its hooks run only when a turn starts, so it
+//! takes the message once someone types in it; the user is asked to at once. Otherwise it asks
+//! the user only when it cannot: the setting says remind only, opening failed, or the session
+//! was opened and still has not taken the message.
 //!
 //! The user can take a Codex thread back from the app while it runs in the background, or keep
 //! the app off a session altogether (`set_handed_back`): the run stops at once and frees the
@@ -202,6 +204,14 @@ pub fn open_url(s: &Session) -> Option<String> {
     }
 }
 
+/// A Claude Code session the Claude app keeps, not running: its link (`open_url`) shows it in the
+/// app and starts nothing, and a message reaches it only through its hooks, which run when a turn
+/// starts. So it takes a message once someone types in it, and opening it for the message alone
+/// does nothing (issue #37).
+pub fn needs_turn(s: &Session) -> bool {
+    matches!(s.harness, Harness::Claude) && !s.running && s.desktop && s.host_session_id.is_some()
+}
+
 /// The command that resumes this session in a terminal, and the folder to run it in: what is
 /// left when it has no app to open in (or that app is missing). None when its folder is gone.
 pub fn open_command(s: &Session) -> Option<(String, Option<String>)> {
@@ -244,6 +254,8 @@ pub fn waiting(store: &Store) -> Vec<Value> {
             "handed": handed.iter().any(|id| id.eq_ignore_ascii_case(&s.id)),
             // opened for it a while ago and still waiting: something is off, the user is asked
             "stuck": woken_at(&runs).map(|at| age_secs(at) >= STUCK_SECS).unwrap_or(false),
+            // opening it does not help: someone has to type in it (the user is asked at once)
+            "needs_turn": needs_turn(&s),
             "session": {
                 "id": s.id,
                 "name": s.display_name(),
