@@ -8,6 +8,6 @@ export const LINKS = {
   releases: `https://github.com/${REPO}/releases/latest`,
   latestApi: `https://api.github.com/repos/${REPO}/releases/latest`,
   x: 'https://x.com/yuntongdev',
-  discord: 'https://discord.gg/RR9dwGRDz',
+  discord: 'https://discord.gg/dZFZBdAvJp',
   email: 'dispatch@yytyyf.com',
 }

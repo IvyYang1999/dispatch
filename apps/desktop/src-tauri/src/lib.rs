@@ -1827,7 +1827,7 @@ fn start_review_watcher(app: AppHandle) {
 }
 
 /// The menu bar menu: the counts, the recent dispatches (each opens the app on that one),
-/// Open, Send, Quit. Built on the main thread, where the system wants its menus made.
+/// Open, Send, support and Quit. Built on the main thread, where the system wants its menus made.
 fn tray_menu(app: &AppHandle, sum: &watch::Summary) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::new(app)?;
     menu.append(&MenuItem::with_id(app, "counts", watch::headline(sum), false, None::<&str>)?)?;
@@ -1841,6 +1841,7 @@ fn tray_menu(app: &AppHandle, sum: &watch::Summary) -> tauri::Result<Menu<tauri:
     menu.append(&MenuItem::with_id(app, "open", t("tray.open"), true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "compose", t("tray.compose"), true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "support", t("tray.support"), true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::quit(app, Some(t("tray.quit")))?)?;
     Ok(menu)
 }
@@ -1848,6 +1849,11 @@ fn tray_menu(app: &AppHandle, sum: &watch::Summary) -> tauri::Result<Menu<tauri:
 fn on_tray_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => show_main(app),
+        "support" => {
+            if let Err(error) = open_url("https://discord.gg/dZFZBdAvJp") {
+                eprintln!("{error}");
+            }
+        }
         "compose" => {
             show_main(app);
             let _ = app.emit("tray:compose", ());
