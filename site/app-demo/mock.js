@@ -208,6 +208,14 @@
     const { key, ...rest } = s
     return { ...rest, group: groupOf(s) }
   }
+  // one invented team, so the Teams screen and the sidebar have something to show
+  const demoTeams = () => {
+    const members = ['web', 'release', 'qa']
+      .map(sessionOf)
+      .filter(Boolean)
+      .map((s) => ({ key: `${s.host ? s.host.id : ''}|${s.id}`, name: s.name, state: 'here', machine: s.host ? s.host.name : null, session: publicSession(s) }))
+    return [{ id: 'team-storefront', name: L('Storefront release', '商城发版'), created: Date.now() - 3 * 24 * 60 * MIN, about: L('Ship the storefront every week', '每周发一次商城'), brief: '', avatar: { emoji: '🚀', color: '#e8f0fe' }, members }]
+  }
   const partyOf = (key) => {
     if (key === 'you') {
       const m = store().me
@@ -482,8 +490,12 @@
         return { dispatches: heldLetter() ? [{ dispatch_id: heldLetter().dispatch, recipients: [{ kind: 'review' }] }] : [] }
       case 'sessions': {
         const all = store().sessions.filter((s) => !args.runningOnly || s.running || s.contact).map(publicSession)
-        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [] }
+        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [], teams: demoTeams().map((t) => ({ id: t.id, name: t.name, n: t.members.length, avatar: t.avatar })) }
       }
+      case 'background_list':
+        return { running: [], handed: [] }
+      case 'teams_view':
+        return { teams: demoTeams(), suggestions: [], conflicts: [], proposals: [] }
       case 'project_move': {
         const one = store().sessions.find((x) => x.id === args.id && (x.host ? x.host.id : '') === args.host)
         if (!one) throw new Error(`no such session: ${args.id}`)

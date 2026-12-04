@@ -2877,23 +2877,23 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
 /** A team in the list on the teams screen: its name, what it is for, and who is in it. */
 function TeamRow({ team, onOpen }: { team: Team; onOpen: () => void }) {
   return (
-    <button className="trow" onClick={onOpen}>
+    <button className="teamrow" onClick={onOpen}>
       <TeamAvatar name={team.name} pic={team.avatar} size={34} />
-      <span className="trow__main">
-        <span className="trow__line">
+      <span className="teamrow__main">
+        <span className="teamrow__line">
           <span className="team__name" title={team.name}>{team.name}</span>
           <span className="team__count">{team.members.length === 1 ? t('teams.count1') : t('teams.count', { n: team.members.length })}</span>
         </span>
-        <span className="trow__about" data-empty={!team.about || undefined}>{team.about || t('teams.list.noAbout')}</span>
+        <span className="teamrow__about" data-empty={!team.about || undefined}>{team.about || t('teams.list.noAbout')}</span>
       </span>
-      <span className="trow__faces">
+      <span className="teamrow__faces">
         {team.members.slice(0, 5).map((m) => (
           <span key={m.key} className="tp__face" data-off={!m.session || undefined}>
             <Avatar name={m.session?.name ?? m.name} look={m.session?.avatar} appName={m.session?.app_name} size={20} />
           </span>
         ))}
       </span>
-      <span className="trow__go">›</span>
+      <span className="teamrow__go">›</span>
     </button>
   )
 }
@@ -3450,7 +3450,7 @@ function ProjectPicker({ s, groups, onMoved }: { s: Session; groups: Group[]; on
     }
   }
   return (
-    <span className="picker">
+    <span className="ppick">
       <button className="sp__chip sp__chip--project" title={t('proj.pick')} onClick={() => setOpen(!open)}>
         {now?.name || t('proj.none')}
         <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
