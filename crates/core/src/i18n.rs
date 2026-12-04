@@ -233,6 +233,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "tray.empty" => ("还没有派发", "No dispatches yet"),
         "tray.open" => ("打开 Dispatch", "Open Dispatch"),
         "tray.compose" => ("发消息…", "Send a message…"),
+        "tray.support" => ("Discord 社区支持", "Discord support"),
         "tray.quit" => ("退出 Dispatch", "Quit Dispatch"),
         "notify.reply_me" => ("{from} 回复了你", "{from} replied to you"),
         "notify.reply" => ("{from} 回复了 {to}", "{from} replied to {to}"),
