@@ -1497,6 +1497,7 @@ function SessionPage({ id, teams, onTeamsChanged, onOpenTeam, onOpenPage, onComp
                     </span>
                   </div>
                 )}
+                {!s.host && s.harness === 'Grok Bot' && !page.share_grok && <p className="sp__detail sp__grokoff">{t('share.grokOff')}</p>}
               </div>
               <button className="btn btn--small btn--with-icon" onClick={() => open(addressOf(s))}>
                 <Icon name="open" size={13} />
@@ -2318,6 +2319,19 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
                 {(['none', 'basic', 'asks', 'rounds'] as const).map((l) => (
                   <button key={l} data-active={(st?.share_default ?? 'basic') === l || undefined} title={t(`share.tip.${l}` as const)} onClick={() => run('share-default', async () => { await api.setShareDefault(l) })}>{t(`share.${l}` as const)}</button>
                 ))}
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
+                <span className="host__name">{t('settings.shareGrok')}</span>
+                <span className="host__found host__found--wrap">{t('settings.shareGrokShort')}</span>
+                <More label={t('setup.details')}>
+                  <span className="host__found host__found--wrap">{t('settings.shareGrokSub')}</span>
+                </More>
+              </div>
+              <span className="seg">
+                <button data-active={st?.share_grok || undefined} onClick={() => run('share-grok', async () => { await api.setShareGrok(true) })}>{t('settings.notifyOn')}</button>
+                <button data-active={!st?.share_grok || undefined} onClick={() => run('share-grok', async () => { await api.setShareGrok(false) })}>{t('settings.notifyOff')}</button>
               </span>
             </div>
             <div className="host">

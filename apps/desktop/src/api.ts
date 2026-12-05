@@ -193,6 +193,8 @@ export interface SetupStatus {
   wake: 'auto' | 'ask' | 'off'
   /** What a session here shares with other sessions when nothing was chosen for it. */
   share_default?: ShareLevel
+  /** Grok bots here share their recent questions and latest rounds (off by default). */
+  share_grok?: boolean
   version: string
   cli_sync_error: string | null
 }
@@ -299,6 +301,8 @@ export interface SessionPageData {
   transcript_available: boolean
   /** Who read it and whom it read; `elsewhere` when its machine did not answer. */
   reads?: { read_it: ReadEntry[]; it_read: ReadEntry[]; elsewhere: boolean }
+  /** Grok bots here share their recent questions and latest rounds. */
+  share_grok?: boolean
 }
 /** One message held for review, as the review window shows it. */
 export interface ReviewInfo {
@@ -600,6 +604,7 @@ export const api = {
   handBackUndo: (id: string) => invoke<void>('hand_back_undo', { id }),
   setWake: (mode: 'auto' | 'ask' | 'off') => invoke<string>('set_wake', { mode }),
   setShareDefault: (level: ShareLevel) => invoke<string>('set_share_default', { level }),
+  setShareGrok: (on: boolean) => invoke<boolean>('set_share_grok', { on }),
   shareSet: (id: string, level: ShareLevel) => invoke<string>('share_set', { id, level }),
   peerSetAddress: (name: string, address: string | null) => invoke<{ id: string; name: string; address: string | null }>('peer_set_address', { name, address }),
   teamsView: () => invoke<TeamsView>('teams_view'),

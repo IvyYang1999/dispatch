@@ -173,6 +173,8 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "share.remote_offline" => ("它在 {host} 上，那台电脑现在连不上，所以只有这台知道的名字和简介。", "It is on {host}, which cannot be reached now: only the name and line this machine knows."),
         "share.remote_failed" => ("它在 {host} 上，那台电脑没有给出它的提问和最近几轮：可能那台的 Dispatch 还是旧版本，或者这对配对还没确认。", "It is on {host}, which did not give its questions or latest rounds: Dispatch there may be older, or the pairing is not confirmed yet."),
         "reads.cli" => ("命令行", "Command line"),
+        "share.grok_off" => ("它是 Grok bot，这台电脑没有打开「Grok bot 的最近对话」，所以只有名字和简介。", "It is a Grok bot, and this machine does not share Grok bots' latest rounds: only its name and line."),
+        "share.grok_failed" => ("它是 Grok bot，这次没能从 Grok Bot 取到它最近的对话。", "It is a Grok bot, and its latest rounds could not be fetched from Grok Bot this time."),
         "share.remote_note" => ("它在另一台电脑上，最近的提问要等以后的版本才能看到。", "It is on another machine; its recent questions are not available here yet."),
         "plain.now_title" => ("马上收到", "Gets it at once"),
         "plain.now" => ("它开着，消息一到就能看到。", "It is open and sees the message as soon as it arrives."),

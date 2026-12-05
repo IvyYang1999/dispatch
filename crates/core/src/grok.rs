@@ -589,6 +589,40 @@ fn status_word(v: &Value) -> String {
     v["status"].as_str().unwrap_or("").trim_start_matches("GROK_BOT_SEND_STATUS_").to_lowercase()
 }
 
+/// The latest entries of a bot's transcript, as turns, oldest first. Only for sharing a bot's
+/// latest rounds, which its user turns on (`share::grok_rounds`); off, nothing calls this.
+pub fn transcript(bot_id: &str, limit: u32) -> Result<Vec<crate::transcript::Turn>, Fault> {
+    Ok(turns_in(&call("ListGrokBotTranscriptEntries", json!({ "agentId": bot_id, "limit": limit }))?))
+}
+
+/// The turns in a `ListGrokBotTranscriptEntries` answer. An entry's body is JSON (base64 in the
+/// answer); kept are what its user wrote (`message`, role `user`) and what the bot wrote back to
+/// them (`send-message` of type `text`, not addressed elsewhere). Tool calls, cards, messages
+/// the bot sent somewhere else, and bodies kept apart (`blobHash`) or left out are skipped.
+pub fn turns_in(answer: &Value) -> Vec<crate::transcript::Turn> {
+    use base64::Engine;
+    let engines = [base64::engine::general_purpose::STANDARD, base64::engine::general_purpose::URL_SAFE];
+    let num = |v: &Value| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()));
+    let mut rows: Vec<(i64, crate::transcript::Turn)> = vec![];
+    for e in answer["entries"].as_array().into_iter().flatten() {
+        let Some(body) = e["body"].as_str() else { continue };
+        let Some(bytes) = engines.iter().find_map(|en| en.decode(body.trim()).ok()) else { continue };
+        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        let text = match v["kind"].as_str() {
+            Some("message") if v["role"] == "user" => v["content"].as_str().map(|t| ("user", t)),
+            Some("send-message") if v["message"]["type"] == "text" && v["deliverTo"].is_null() && v["author"].is_null() && v["targeted"].is_null() => v["message"]["content"].as_str().map(|t| ("assistant", t)),
+            _ => None,
+        };
+        let Some((role, text)) = text else { continue };
+        let at = num(&v["timestampMs"]).and_then(chrono::DateTime::from_timestamp_millis).map(|d| d.to_rfc3339());
+        if let Some(t) = crate::transcript::finish(role, text, at.as_deref()) {
+            rows.push((num(&e["seq"]).unwrap_or(0), t));
+        }
+    }
+    rows.sort_by_key(|r| r.0);
+    rows.into_iter().map(|r| r.1).collect()
+}
+
 /// Where a sent message stands at the backend: `accepted`, `pending`, or its own word.
 pub fn send_status(bot_id: &str, message_id: &str) -> Result<String, Fault> {
     Ok(status_word(&call("GetGrokBotSendStatus", json!({ "agentId": bot_id, "messageId": message_id }))?))
@@ -705,6 +739,32 @@ mod tests {
             String::from_utf8_lossy(&seen).to_string()
         });
         (base, server)
+    }
+
+    /// Made-up entries, shaped as the app's own code reads them: no one's conversation.
+    #[test]
+    fn a_transcript_keeps_what_the_user_wrote_and_what_the_bot_wrote_back() {
+        use base64::Engine;
+        let b = |v: Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
+        let answer = json!({ "entries": [
+            { "seq": "4", "entryKind": "send-message", "updatedSeq": "4", "body": b(json!({ "kind": "send-message", "id": "e4", "timestampMs": 1764900060000i64, "message": { "type": "text", "content": "ANSWER_ONE" } })) },
+            { "seq": "2", "entryKind": "message", "updatedSeq": "2", "body": b(json!({ "kind": "message", "id": "e2", "role": "user", "content": "QUESTION_ONE", "isStreaming": false, "timestampMs": 1764900000000i64 })) },
+            { "seq": "3", "entryKind": "tool-call", "updatedSeq": "3", "body": b(json!({ "kind": "tool-call", "id": "e3", "name": "search" })) },
+            { "seq": "5", "entryKind": "send-message", "updatedSeq": "5", "body": b(json!({ "kind": "send-message", "id": "e5", "deliverTo": { "platform": "slack" }, "message": { "type": "text", "content": "ELSEWHERE" } })) },
+            { "seq": "6", "entryKind": "message", "updatedSeq": "6", "blobHash": "abc" },
+            { "seq": "7", "entryKind": "message", "updatedSeq": "7", "bodyOmitted": true },
+            { "seq": "8", "entryKind": "message", "updatedSeq": "8", "body": b(json!({ "kind": "message", "id": "e8", "role": "user", "content": "📨 From Web (via Dispatch, 2026-12-05 10:02, id abcd1234):\n\nping", "timestampMs": "1764900120000" })) },
+            { "seq": "9", "entryKind": "message", "updatedSeq": "9", "body": "not base64 at all!" },
+        ] });
+        let turns = turns_in(&answer);
+        let seen: Vec<(&str, &str)> = turns.iter().map(|t| (t.role.as_str(), t.text.as_str())).collect();
+        assert_eq!(&seen[..2], &[("user", "QUESTION_ONE"), ("assistant", "ANSWER_ONE")]);
+        assert_eq!(turns.len(), 3, "a tool call, a message sent elsewhere, kept-apart and bad bodies are skipped");
+        assert!(turns[2].via_dispatch && turns[2].from_agent.as_deref() == Some("Web"));
+        assert_eq!(turns[0].at.as_deref().map(|a| a.starts_with("2025-12-05T02:00:00")), Some(true));
+        assert!(turns_in(&json!({})).is_empty());
+        let rounds = crate::transcript::rounds(&turns, 4);
+        assert_eq!(rounds[0].replies.len(), 1);
     }
 
     #[test]

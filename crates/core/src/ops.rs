@@ -1611,7 +1611,7 @@ pub fn session_page(store: &Store, query: &str) -> Result<Value> {
     };
     let rounds = crate::transcript::rounds(&turns, 16);
     let reads = crate::reads::page(&s, 30);
-    Ok(json!({ "session": session, "dispatches": dispatches, "rounds": rounds, "transcript_available": readable, "reads": reads }))
+    Ok(json!({ "session": session, "dispatches": dispatches, "rounds": rounds, "transcript_available": readable, "reads": reads, "share_grok": crate::share::grok_rounds() }))
 }
 
 /// How to open a session on this machine: a URL the system opens, or a command to copy.
