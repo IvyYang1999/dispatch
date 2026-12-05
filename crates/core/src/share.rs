@@ -45,6 +45,30 @@ pub fn default_level() -> &'static str {
     LEVELS.iter().copied().find(|l| *l == v).unwrap_or("basic")
 }
 
+/// Whether Grok bots on this machine share their recent questions and latest rounds, as each
+/// one's level says and with its teammates. Off unless the user turns it on: a bot's
+/// conversations are read from Grok Bot's backend only then.
+pub fn grok_rounds() -> bool {
+    crate::settings::get("share_grok").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+pub fn set_grok_rounds(on: bool) -> Result<bool> {
+    crate::settings::set("share_grok", json!(on))?;
+    Ok(on)
+}
+
+/// What a session has said lately, for sharing: its transcript here; for a Grok bot, the latest
+/// entries Grok Bot keeps, when the user shares them (else none, and a note says why).
+fn shared_turns(s: &Session) -> Result<Vec<crate::transcript::Turn>, &'static str> {
+    if s.harness != crate::model::Harness::Grok {
+        return Ok(crate::transcript::recent(s, 200));
+    }
+    if !grok_rounds() {
+        return Err("share.grok_off");
+    }
+    crate::grok::transcript(&s.id, 100).map_err(|_| "share.grok_failed")
+}
+
 pub fn set_default_level(level: &str) -> Result<&'static str> {
     let l = LEVELS.iter().copied().find(|l| *l == level).ok_or_else(|| anyhow!("share is none, basic, asks or rounds, not \"{level}\""))?;
     crate::settings::set("share_default", json!(l))?;
@@ -278,7 +302,13 @@ pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
         v["note"] = json!(crate::i18n::t("share.remote_note"));
         return v;
     }
-    let turns = crate::transcript::recent(s, 200);
+    let turns = match shared_turns(s) {
+        Ok(t) => t,
+        Err(why) => {
+            v["note"] = json!(crate::i18n::t(why));
+            return v;
+        }
+    };
     let users: Vec<&crate::transcript::Turn> = turns.iter().filter(|t| t.role == "user").collect();
     let asked: Vec<Value> = users[users.len().saturating_sub(ASKS)..].iter().map(|t| json!({ "at": t.at, "text": clip(&t.text), "via_dispatch": t.via_dispatch, "from": t.from_agent })).collect();
     v["questions"] = json!(asked);
@@ -319,6 +349,34 @@ pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Off by default: a Grok bot gives its name and line, even to a teammate, and its
+    /// conversations are not fetched at all.
+    #[test]
+    fn a_grok_bot_shares_no_rounds_until_the_user_turns_it_on() {
+        let dir = std::env::temp_dir().join(format!("dispatch-share-grok-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!grok_rounds());
+        let bot = "524fe60f-0000-4000-8000-00000000b0b0";
+        let reader = "bbbbbbbb-0000-4000-8000-00000000000b";
+        let s = Session { harness: crate::model::Harness::Grok, id: bot.into(), short_id: "524fe60f".into(), name: Some("Bot".into()), cwd: None, title: None,
+            last_active: 0, running: true, desktop: false, host_session_id: None, status: None, transcript: None, host: None, project: None, app_name: None };
+        crate::teams::change(|b| b.create("Pair", vec![
+            crate::teams::Member { key: format!("|{bot}"), name: "Bot".into() },
+            crate::teams::Member { key: format!("|{reader}"), name: "Web".into() },
+        ])).unwrap();
+        let v = context_for(&s, Some(&format!("|{reader}")), false);
+        assert_eq!(v["share"], "rounds", "a teammate");
+        assert!(v.get("rounds").is_none() && v.get("questions").is_none());
+        assert_eq!(v["note"], json!(crate::i18n::t("share.grok_off")));
+        set_level(bot, None, "asks").unwrap();
+        assert!(context_for(&s, None, false).get("questions").is_none());
+        assert!(set_grok_rounds(true).unwrap() && grok_rounds());
+        set_grok_rounds(false).unwrap();
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn unnamed_session() -> Session {
         Session {

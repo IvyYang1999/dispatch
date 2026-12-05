@@ -179,7 +179,7 @@ fn antigravity_turn(v: &Value) -> Option<Turn> {
     }
 }
 
-fn finish(role: &str, raw: &str, at: Option<&str>) -> Option<Turn> {
+pub(crate) fn finish(role: &str, raw: &str, at: Option<&str>) -> Option<Turn> {
     let text = clean(raw);
     if text.is_empty() {
         return None;

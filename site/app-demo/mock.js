@@ -362,7 +362,7 @@
       rounds.push({ _at: l.at, user: turn('user', l.body, l.at, true, from.host_name ? `${from.name} @ ${from.host_name}` : from.name), replies: answer ? [turn('assistant', answer.body, answer.at)] : [] })
     }
     rounds.sort((x, y) => x._at - y._at)
-    return { session: publicSession(s), dispatches, rounds: rounds.map(({ _at, ...r }) => r), transcript_available: true, reads: readsOf(s) }
+    return { session: publicSession(s), dispatches, rounds: rounds.map(({ _at, ...r }) => r), transcript_available: true, reads: readsOf(s), share_grok: !!settings.shareGrok }
   }
 
   // who read whom, as reads.jsonl notes it: teammates on other machines read Web's latest
@@ -627,6 +627,9 @@
       case 'set_wake':
         settings.wake = args.mode
         return args.mode
+      case 'set_share_grok':
+        settings.shareGrok = !!args.on
+        return settings.shareGrok
       case 'set_notify':
         settings.notify = !!args.on
         return settings.notify
@@ -689,6 +692,7 @@
           review: settings.review,
           review_trusted: 2,
           wake: settings.wake,
+          share_grok: !!settings.shareGrok,
           version,
         }, hub.setupOverride || {})
       case 'set_grok_sections':
