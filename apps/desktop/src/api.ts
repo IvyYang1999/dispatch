@@ -399,6 +399,8 @@ export interface TeamItem {
   avatar?: TeamPicture | null
   /** When something last went on in it (a post, or a message between two members), `YYYY-MM-DD HH:MM`. */
   last?: string | null
+  /** Its members' keys, each session once. */
+  members?: string[]
 }
 /** One message in a team's activity: a channel post, or one member writing another. */
 export interface TeamEntry {

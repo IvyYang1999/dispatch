@@ -42,13 +42,13 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    write to a member at its `address` without searching. A team's `about`
    says what it is for, and its `brief` is what the user wants every member
    to know (the goal, the conventions, who handles what): follow it in the
-   team's work, and look again when a channel post points you to it. To
-   tell the whole team something (a decision, a change others build on, a
-   step finished),
-   post it to the team's channel with `dispatch_post` (without MCP,
-   `dispatch post <team> "<text>" -m <member>`): every member gets it, and
-   only the members you mention are woken; the others read it the next time
-   they speak. `dispatch_channel` shows what the team posted, and
+   team's work, and look again when a channel post points you to it. Write
+   to the one or two members a thing concerns with `dispatch_send`: that is
+   the default. Post to the team's channel with `dispatch_post` (without
+   MCP, `dispatch post <team> "<text>" -m <member>`) only what every member
+   needs (a decision, a change others build on), never a status update:
+   every member reads a post, and only the members you mention are woken;
+   the others read it the next time they speak. `dispatch_channel` shows what the team posted, and
    `dispatch_context` on a member gives its latest rounds (only the ones
    since you last looked; `all` for all of them): read those before asking
    a teammate what it is doing.
@@ -171,8 +171,8 @@ the command refuses it.
   became of yours under `proposals`.
 - A channel post that does not mention you did not wake you: read it, act on
   it only if it bears on your work, and do not reply just to acknowledge it.
-  To answer the whole team, post to the channel; `dispatch_reply` answers
-  only the one who posted.
+  Answer the one who posted with `dispatch_reply`; post your answer to the
+  channel only when the whole team needs it.
 - Say who you are in the first line when it matters (`dispatch_whoami` gives
   your name and id).
 - Do not spam: one message with everything beats five.

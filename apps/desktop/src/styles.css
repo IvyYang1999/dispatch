@@ -100,41 +100,17 @@ input, textarea { font: inherit; }
 .icon { display: block; flex: none; }
 .side__sessions { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 10px; display: flex; flex-direction: column; gap: 10px; scrollbar-width: none; }
 .side__sessions::-webkit-scrollbar { display: none; }
-.side__sessions[data-dragging] { cursor: grabbing; user-select: none; }
-.projs { display: flex; flex-direction: column; padding-bottom: 12px; }
-.projwrap { display: flex; flex-direction: column; }
-.projslot { position: relative; height: 10px; }
-.projwrap:first-child > .projslot { height: 4px; }
-.projslot[data-over]::after { content: ''; position: absolute; left: 2px; right: 2px; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--accent); }
 .proj { position: relative; display: flex; flex-direction: column; gap: 1px; border-radius: 8px; }
-.proj[data-over] { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
 .proj__head { display: flex; align-items: center; height: 24px; padding: 0 4px 0 2px; border-radius: 6px; -webkit-app-region: no-drag; }
 .proj__toggle { flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; gap: 4px; text-align: left; }
 .proj__chev { flex: none; color: var(--text-faint); transition: transform 0.15s ease; }
 .proj__chev[data-open] { transform: rotate(90deg); }
 .proj__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 600; color: var(--text); }
 .proj__count { flex: none; padding: 0 4px; font-size: 10.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
-.proj__more { flex: none; width: 20px; height: 20px; border-radius: 5px; display: none; place-items: center; color: var(--text-faint); }
-.proj__head:hover .proj__more { display: grid; }
-.proj__head:hover .proj__count { display: none; }
-.proj__more:hover { background: var(--row-hover); color: var(--text-strong); }
-.proj__menu { position: absolute; z-index: 5; top: 24px; right: 2px; min-width: 112px; padding: 4px; border-radius: 8px; display: flex; flex-direction: column; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 6px 18px var(--shadow); }
-.proj__menu button { height: 26px; padding: 0 8px; border-radius: 5px; text-align: left; font-size: 12px; color: var(--text-strong); }
-.proj__menu button:hover { background: var(--row-hover); }
-.proj__form { display: flex; align-items: center; gap: 6px; padding: 0 2px; -webkit-app-region: no-drag; }
-.proj__form .input { flex: 1; width: auto; height: 24px; }
 .proj__rest { align-self: flex-start; height: 22px; margin-left: 36px; font-size: 11px; color: var(--text-faint); }
 .proj__rest:hover { color: var(--text-strong); }
-.proj--new { height: 30px; padding: 0 10px; flex-direction: row; align-items: center; font-size: 11.5px; color: var(--text-faint); box-shadow: inset 0 0 0 1px var(--line); border-style: dashed; }
-.proj--new[data-over] { color: var(--accent); }
 .proj .agent { padding-left: 16px; }
 .agent__host { flex: none; max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--text-faint); }
-.sidehint { padding: 8px 10px; border-radius: 8px; display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; line-height: 1.45; color: var(--text-strong); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); -webkit-app-region: no-drag; }
-.sidehint__acts { display: flex; gap: 12px; }
-.sidehint__acts button { font-size: 11.5px; color: var(--text); }
-.sidehint__acts button:hover { color: var(--text-strong); }
-.sidehint__acts .sidehint__yes { font-weight: 600; color: var(--accent); }
-.dragghost { position: fixed; z-index: 50; pointer-events: none; max-width: 180px; height: 24px; padding: 0 9px; border-radius: 12px; display: flex; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; color: #fff; background: var(--accent); box-shadow: 0 4px 14px var(--shadow); }
 .ppick { position: relative; display: inline-flex; }
 .ppick > .sp__chip { gap: 4px; }
 .ppick > .sp__chip:hover { box-shadow: inset 0 0 0 1px var(--accent); }
@@ -143,9 +119,6 @@ input, textarea { font: inherit; }
 .picker__menu button { height: 26px; padding: 0 8px; border-radius: 5px; text-align: left; font-size: 12px; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .picker__menu button:hover { background: var(--row-hover); }
 .picker__menu button[data-active] { font-weight: 600; color: var(--accent); }
-.picker__menu .picker__new { color: var(--text); }
-.picker__form { padding: 2px; }
-.picker__form .input { width: 100%; }
 .side__foot { margin-top: auto; padding-bottom: 12px; display: flex; flex-direction: column; }
 .nav[data-active] .nav__icon { color: var(--text-strong); }
 .nav__label { flex: 1; }
@@ -818,6 +791,20 @@ button.setup__head:hover { background: var(--row-hover); }
 /* the sidebar's teams, under Teams: each opens its page */
 .nav--sub { height: 26px; padding-left: 36px; font-size: 12.5px; font-weight: 400; }
 /* Teams, with the fold for the list of teams under it at its right end */
+/* a team in the sidebar: its fold for its members on the left, its page on the rest */
+.sideteams { display: flex; flex-direction: column; gap: 1px; }
+/* the teams sit right under Teams, as they did inside the nav */
+.group + .side__sessions { margin-top: -16px; }
+.sideteam { display: flex; flex-direction: column; gap: 1px; }
+.sideteam__row { position: relative; }
+.sideteam__chev { position: absolute; z-index: 1; left: 13px; top: 50%; width: 18px; height: 18px; margin-top: -9px; display: grid; place-items: center; border-radius: 4px; color: var(--text-faint); }
+.sideteam__chev:hover { background: var(--nav-active); color: var(--text-strong); }
+.agent[data-sub] { padding-left: 36px; }
+.sp__chip--team { gap: 5px; cursor: pointer; }
+.sp__chip--team:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.sp__chip--err { color: var(--failed); }
+.picker__menu .picker__team { display: flex; align-items: center; gap: 6px; }
+.fgroup__head .avatar--team { flex: none; }
 .navfold { position: relative; }
 .navfold > .nav { padding-right: 32px; }
 .navfold__toggle { position: absolute; right: 5px; top: 50%; width: 22px; height: 22px; margin-top: -11px; display: grid; place-items: center; border-radius: 5px; color: var(--text-faint); -webkit-app-region: no-drag; }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberId, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -823,7 +823,7 @@ function BackgroundRuns() {
 }
 
 const OLDER = 'older'
-const CROSS = 'cross'
+const OTHER = 'other'
 /** A conversation's time on this machine's clock, in ms. */
 const stamp = (at: string) => new Date(at.replace(' ', 'T')).getTime() || 0
 
@@ -934,7 +934,7 @@ function ThreadPane({ th, onCompose, act, onSaved }: { th: Thread; onCompose: (t
   )
 }
 
-function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) => void; pick: string | null; sessions: Session[]; order: string[] }) {
+function Feed({ onCompose, pick, teams }: { onCompose: (to?: string) => void; pick: string | null; teams: TeamItem[] }) {
   const lang = useLang()
   const [items, setItems] = useState<Thread[]>([])
   const [closed, toggleClosed] = useKeptSet('dispatch.feed.closed')
@@ -948,7 +948,7 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
   const setMode = (time: boolean) => {
     setByTime(time)
     try {
-      localStorage.setItem('dispatch.feed.mode', time ? 'time' : 'project')
+      localStorage.setItem('dispatch.feed.mode', time ? 'time' : 'team')
     } catch {
       /* for now only */
     }
@@ -996,26 +996,27 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
   const counts = useMemo(() => ({ queued: items.filter((th) => passes(th, 'queued')).length, failed: items.filter((th) => passes(th, 'failed')).length }), [items])
   const current = shown.find((th) => th.key === selected) ?? shown[0] ?? null
 
-  // each conversation under the project its two sides are filed in; sides in different projects
-  // go under "across projects", and what has been quiet for a week under "earlier"
+  // each conversation under the first team that has both its sides (with the user on one side,
+  // the team of the other); the rest under "other", and what has been quiet for a week under "earlier"
   const sections = useMemo(() => {
-    const filed = new Map(sessions.filter((x) => x.group).map((x) => [`${x.host?.id ?? ''}|${x.id.toLowerCase()}`, x.group!]))
-    const of = (p: Party) => (p.person || p.unknown ? null : filed.get(`${p.host_id ?? ''}|${p.id.toLowerCase()}`) ?? null)
+    const sets = teams.map((tm) => ({ tm, ids: new Set((tm.members ?? []).map(memberId)) }))
+    const side = (p: Party) => (p.person || p.unknown ? null : p.id.toLowerCase())
     const now = Date.now()
-    const by = new Map<string, { id: string; name: string; rows: Thread[]; latest: number }>()
+    const by = new Map<string, { id: string; name: string; pic?: TeamPicture | null; rows: Thread[]; latest: number }>()
     for (const th of shown) {
-      const [a, b] = [of(th.a), of(th.b)]
-      const g = now - stamp(th.last_at) > WEEK_MS ? { id: OLDER, name: t('feed.older') } : a && b && a.id !== b.id ? { id: CROSS, name: t('feed.cross') } : a ?? b ?? { id: NOT_FILED, name: t('proj.none') }
-      const have = by.get(g.id) ?? { id: g.id, name: g.name || t('proj.none'), rows: [], latest: 0 }
+      const [a, b] = [side(th.a), side(th.b)]
+      const home = a || b ? sets.find(({ ids }) => (!a || ids.has(a)) && (!b || ids.has(b)))?.tm : undefined
+      const g = now - stamp(th.last_at) > WEEK_MS ? { id: OLDER, name: t('feed.older') } : home ? { id: home.id, name: home.name, pic: home.avatar } : { id: OTHER, name: t('feed.other') }
+      const have = by.get(g.id) ?? { ...g, rows: [], latest: 0 }
       have.rows.push(th)
       have.latest = Math.max(have.latest, stamp(th.last_at))
       by.set(g.id, have)
     }
-    // the sidebar's order; then across projects, not filed, earlier
-    const tail = [CROSS, NOT_FILED, OLDER]
-    const at = (id: string) => order.indexOf(id)
+    // the teams in the sidebar's order; then other, earlier
+    const tail = [OTHER, OLDER]
+    const at = (id: string) => teams.findIndex((tm) => tm.id === id)
     return [...by.values()].sort((x, y) => tail.indexOf(x.id) - tail.indexOf(y.id) || at(x.id) - at(y.id) || y.latest - x.latest)
-  }, [shown, sessions, order, lang])
+  }, [shown, teams, lang])
   const isClosed = (id: string) => (id === OLDER ? !closed.has(id) : closed.has(id))
 
   const act = async (f: () => Promise<unknown>) => {
@@ -1039,7 +1040,7 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
         </span>
         <span className="bar__spacer" />
         <span className="seg seg--small">
-          <button data-active={!byTime || undefined} onClick={() => setMode(false)}>{t('feed.byProject')}</button>
+          <button data-active={!byTime || undefined} onClick={() => setMode(false)}>{t('feed.byTeam')}</button>
           <button data-active={byTime || undefined} onClick={() => setMode(true)}>{t('feed.byTime')}</button>
         </span>
       </header>
@@ -1055,6 +1056,7 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
               {!byTime && (
                 <button className="fgroup__head" onClick={() => toggleClosed(sec.id)}>
                   <svg className="proj__chev" data-open={!isClosed(sec.id) || undefined} width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  {'pic' in sec && <TeamAvatar name={sec.name} pic={sec.pic} size={14} />}
                   <span className="fgroup__name">{sec.name}</span>
                   {sec.rows.some((th) => th.attention === 'review' || th.attention === 'held' || th.attention === 'failed') && <span className="fgroup__flag" />}
                   <span className="fgroup__count">{sec.rows.length}</span>
@@ -1383,7 +1385,7 @@ function hhmm(at: string | null | undefined): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function SessionPage({ id, groups, onFiled, onCompose, onFeedPick, onBack }: { id: string; groups: Group[]; onFiled: () => void; onCompose: (to: string) => void; onFeedPick: (dispatchId: string) => void; onBack: () => void }) {
+function SessionPage({ id, teams, onTeamsChanged, onOpenTeam, onCompose, onFeedPick, onBack }: { id: string; teams: TeamItem[]; onTeamsChanged: () => void; onOpenTeam: (id: string) => void; onCompose: (to: string) => void; onFeedPick: (dispatchId: string) => void; onBack: () => void }) {
   const lang = useLang()
   const [page, setPage] = useState<SessionPageData | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -1432,7 +1434,7 @@ function SessionPage({ id, groups, onFiled, onCompose, onFeedPick, onBack }: { i
                 </button>
                 <button className="sp__about" data-empty={!s.about || undefined} onClick={edit}>{s.about || t('sp.addAbout')}</button>
                 <div className="sp__chips">
-                  <ProjectPicker s={s} groups={groups} onMoved={() => { load(); onFiled() }} />
+                  <SessionTeams s={s} teams={teams} onChanged={onTeamsChanged} onOpenTeam={onOpenTeam} />
                   <span className="sp__chip">{s.harness} · {placeOf(s) ?? t('side.local')}</span>
                   {s.cwd_short && <span className="sp__chip sp__chip--path" title={s.cwd ?? ''}>{s.cwd_short}</span>}
                 </div>
@@ -2159,17 +2161,6 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
                 <Step n={3} done={ticked('grok_skill')} onTick={tick('grok_skill')} title={t('setup.grokSkill')} sub={t('setup.grokSkillSub')}>
                   <Cmd text={t('settings.grokCmd')} />
                 </Step>
-                <div className="step step--pref">
-                  <div className="step__body">
-                    <div className="step__title">{t('setup.grokSections')}</div>
-                    <div className="step__sub">{t(`setup.grokSections.${st.grok_sections ?? 'start'}Sub` as const)}{(st.grok_sections ?? 'start') !== 'off' ? ` ${t('setup.grokSectionsFound', { n: st.grok_section_count ?? 0 })}` : ''}</div>
-                  </div>
-                  <span className="seg seg--small">
-                    {(['start', 'follow', 'off'] as const).map((m) => (
-                      <button key={m} data-active={(st.grok_sections ?? 'start') === m || undefined} onClick={() => run('grok-sections', async () => { await api.setGrokSections(m) })}>{t(`setup.grokSections.${m}` as const)}</button>
-                    ))}
-                  </span>
-                </div>
               </SetupCard>
             ) : (
               <SetupCard harness="Grok Bot" name="Grok Bot" tone="none" state={t('setup.notHere')}>
@@ -3524,13 +3515,11 @@ function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; on
   )
 }
 
-// ---- Sidebar: sessions by project ----
+// ---- Sidebar: the teams with their members, then the other sessions ----
 
 const WEEK_MS = 7 * 24 * 3600 * 1000
-const NOT_FILED = 'none'
-/** A folder or a project the user made: something can be filed under it. The bots' own groups (Grok Bot's sections) and "not filed" cannot. */
-const takesDrops = (id: string) => id !== NOT_FILED && !id.startsWith('harness:') && !id.startsWith('grok:')
 const hostKey = (s: Session) => s.host?.id ?? ''
+const OTHERS = 'others'
 
 /** A set of ids kept in this window's storage (which groups are folded). It works without storage too. */
 function useKeptSet(key: string): [Set<string>, (id: string) => void] {
@@ -3556,249 +3545,131 @@ function useKeptSet(key: string): [Set<string>, (id: string) => void] {
   return [set, toggle]
 }
 
-interface SideGroup { id: string; name: string; auto: boolean; rows: Session[]; hosts: Set<string>; latest: number }
-
-/** Every project that has a session worth showing: in the order the user dragged them into,
- *  ones never placed (new ones) on top with the liveliest first, and "not filed" last. */
-function groupsOf(sessions: Session[], order: string[]): SideGroup[] {
-  const by = new Map<string, SideGroup>()
-  for (const s of sessions) {
-    const g = s.group ?? { id: NOT_FILED, name: '', auto: true }
-    const have = by.get(g.id) ?? { ...g, rows: [], hosts: new Set<string>(), latest: 0 }
-    have.rows.push(s)
-    have.hosts.add(hostKey(s))
-    have.latest = Math.max(have.latest, s.last_active ?? 0)
-    by.set(g.id, have)
-  }
-  const rank = (s: Session) => (isContact(s) ? 0 : 1)
-  for (const g of by.values()) g.rows.sort((a, b) => rank(a) - rank(b) || b.last_active - a.last_active)
-  const at = (g: SideGroup) => order.indexOf(g.id)
-  return [...by.values()].sort((a, b) => Number(a.id === NOT_FILED) - Number(b.id === NOT_FILED) || at(a) - at(b) || b.latest - a.latest)
-}
-
-type Held = { kind: 'session'; s: Session; from: string; label: string } | { kind: 'group'; from: string; label: string }
-
-/** The sidebar's list: sessions under their projects. A session, or a whole project, is dragged
- *  onto another project to file it there; nothing is merged without the user doing it. */
-function SideProjects({ sessions, suggestions, order, wrote, active, onOpen, reload }: { sessions: Session[]; suggestions: MergeSuggestion[]; order: string[]; wrote: Set<string>; active: string | null; onOpen: (address: string) => void; reload: () => Promise<void> }) {
-  const [closed, toggleClosed] = useKeptSet('dispatch.side.closed')
-  const [all, setAll] = useState<Set<string>>(new Set())
-  const [menu, setMenu] = useState<string | null>(null)
-  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
-  const [naming, setNaming] = useState<{ s: Session; name: string } | null>(null)
-  const [note, setNote] = useState<{ text: string; act?: { label: string; run: () => Promise<unknown> } } | null>(null)
-  const [drag, setDrag] = useState<{ label: string; kind: Held['kind']; x: number; y: number; over: string | null } | null>(null)
-  const held = useRef<(Held & { x: number; y: number; on: boolean }) | null>(null)
-  const justDragged = useRef(false)
-
-  const now = Date.now()
-  const shown = sessions.filter((s) => isContact(s) || s.running || now - s.last_active < WEEK_MS || wrote.has(s.id))
-  const groups = groupsOf(shown, order)
-  const nameOf = (id: string) => groups.find((g) => g.id === id)?.name ?? ''
-
-  const act = async (f: () => Promise<unknown>) => {
-    try {
-      await f()
-    } catch (e) {
-      setNote({ text: String(e) })
-    }
-    await reload()
-  }
-
-  const drop = async (h: Held, over: string) => {
-    if (h.kind === 'session') {
-      if (over === 'new') {
-        setNaming({ s: h.s, name: '' })
-        return
-      }
-      if (over === h.from) return
-      try {
-        const r = await api.projectMove(hostKey(h.s), h.s.id, over)
-        await reload()
-        // only this one moved: the rest of its folder can follow, if the user says so
-        if (r.behind > 0 && r.folder && h.from.startsWith('folder:')) {
-          const folder = r.folder
-          setNote({ text: t('proj.movedOne', { name: plain(h.s.name), n: r.behind }), act: { label: t('proj.moveFolder'), run: () => api.projectFolder(folder, r.group) } })
-        } else {
-          setNote(null)
-        }
-      } catch (e) {
-        setNote({ text: String(e) })
-      }
-      return
-    }
-    if (over === 'new' || over === h.from) return
-    // dropped between two projects: that is its place from now on
-    if (over === 'end' || over.startsWith('before:')) {
-      const ids = groups.map((g) => g.id).filter((id) => id !== h.from && id !== NOT_FILED)
-      const i = over === 'end' ? -1 : ids.indexOf(over.slice('before:'.length))
-      ids.splice(i < 0 ? ids.length : i, 0, h.from)
-      await act(() => api.projectOrder(ids))
-      return
-    }
-    const into = nameOf(over)
-    await act(() => api.projectMerge(h.from, over))
-    // a folder that was merged in can be taken out again; two made projects stay merged
-    setNote({ text: t('proj.merged', { a: h.label, b: into }), act: h.from.startsWith('folder:') ? { label: t('proj.undo'), run: () => api.projectRelease(h.from.slice('folder:'.length)) } : undefined })
-  }
-
-  const hold = (e: React.PointerEvent, h: Held) => {
-    if (e.button !== 0) return
-    held.current = { ...h, x: e.clientX, y: e.clientY, on: false }
-    const move = (ev: PointerEvent) => {
-      const cur = held.current
-      if (!cur) return
-      if (!cur.on && Math.hypot(ev.clientX - cur.x, ev.clientY - cur.y) < 6) return
-      cur.on = true
-      const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-drop]')?.getAttribute('data-drop') ?? null
-      const slot = !!under && (under === 'end' || under.startsWith('before:'))
-      setDrag({ label: cur.label, kind: cur.kind, x: ev.clientX, y: ev.clientY, over: under && under !== cur.from && under !== `before:${cur.from}` && (cur.kind === 'group' ? under !== 'new' : !slot) ? under : null })
-    }
-    const up = (ev: PointerEvent) => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', up)
-      const cur = held.current
-      held.current = null
-      setDrag(null)
-      if (!cur?.on) return
-      // the click that ends a drag must not open the row it started on
-      justDragged.current = true
-      setTimeout(() => (justDragged.current = false), 0)
-      if (ev.type === 'pointercancel') return
-      const under = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-drop]')?.getAttribute('data-drop')
-      const slot = !!under && (under === 'end' || under.startsWith('before:'))
-      if (under && (cur.kind === 'group' || !slot)) void drop(cur, under)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up)
-    window.addEventListener('pointercancel', up)
-  }
-
-  const sug = suggestions[0]
-  const places = (p: (string | null)[]) => [...new Set(p.map((x) => x ?? t('proj.here')))].join(t('proj.and'))
+/** A session in the sidebar: its picture, its name, where it is when that is not here, and
+ *  whether it is open. It opens the session's page. */
+function SideSession({ s, sub, active, onOpen }: { s: Session; sub?: boolean; active: boolean; onOpen: (address: string) => void }) {
   return (
-    <div className="side__sessions" data-dragging={drag ? drag.kind : undefined}>
-      {sug && !note && (
-        <div className="sidehint">
-          <span>{t('proj.suggest', { name: sug.name, places: places(sug.places) })}</span>
-          <span className="sidehint__acts">
-            <button className="sidehint__yes" onClick={() => act(() => api.projectMerge(sug.from, sug.into))}>{t('proj.yes')}</button>
-            <button onClick={() => act(() => api.projectDismiss(sug.key))}>{t('proj.no')}</button>
-          </span>
-        </div>
-      )}
-      {note && (
-        <div className="sidehint">
-          <span>{note.text}</span>
-          <span className="sidehint__acts">
-            {note.act && <button className="sidehint__yes" onClick={() => { const run = note.act!.run; setNote(null); void act(run) }}>{note.act.label}</button>}
-            <button onClick={() => setNote(null)}>{t('proj.ok')}</button>
-          </span>
-        </div>
-      )}
-      <div className="projs">
-        {groups.map((g) => {
-          const open = !closed.has(g.id)
-          const rows = all.has(g.id) ? g.rows : g.rows.slice(0, 5)
-          const can = takesDrops(g.id)
-          return (
-            <div key={g.id} className="projwrap">
-            <div className="projslot" data-drop={g.id === NOT_FILED ? undefined : `before:${g.id}`} data-over={(drag?.over === `before:${g.id}`) || undefined} />
-            <div className="proj" data-drop={can ? g.id : undefined} data-over={(drag?.over === g.id) || undefined}>
-              {renaming?.id === g.id ? (
-                <form className="proj__form" onSubmit={(e) => { e.preventDefault(); const r = renaming; setRenaming(null); if (r.name.trim()) void act(() => api.projectRename(r.id, r.name)) }}>
-                  <input className="input" autoFocus value={renaming.name} onChange={(e) => setRenaming({ id: g.id, name: e.target.value })} onBlur={() => setRenaming(null)} onKeyDown={(e) => e.key === 'Escape' && setRenaming(null)} />
-                </form>
-              ) : (
-                <div className="proj__head" title={can ? t('proj.dragTip') : undefined} onPointerDown={can ? (e) => hold(e, { kind: 'group', from: g.id, label: g.name }) : undefined}>
-                  <button className="proj__toggle" onClick={() => !justDragged.current && toggleClosed(g.id)}>
-                    <svg className="proj__chev" data-open={open || undefined} width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                    <span className="proj__name">{g.name || t('proj.none')}</span>
-                  </button>
-                  <span className="proj__count">{g.rows.length}</span>
-                  {can && (
-                    <button className="proj__more" title={t('proj.rename')} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === g.id ? null : g.id)}>
-                      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="2.5" cy="6" r="1" fill="currentColor" /><circle cx="6" cy="6" r="1" fill="currentColor" /><circle cx="9.5" cy="6" r="1" fill="currentColor" /></svg>
-                    </button>
-                  )}
-                </div>
-              )}
-              {menu === g.id && (
-                <div className="proj__menu" onMouseLeave={() => setMenu(null)}>
-                  <button onClick={() => { setMenu(null); setRenaming({ id: g.id, name: g.name }) }}>{t('proj.rename')}</button>
-                  {!g.auto && <button title={t('proj.dissolveTip')} onClick={() => { setMenu(null); void act(() => api.projectDissolve(g.id)) }}>{t('proj.dissolve')}</button>}
-                </div>
-              )}
-              {open && rows.map((s) => (
-                <div key={`${hostKey(s)}|${s.id}`} className="agent agent--link" title={[placeOf(s), s.cwd].filter(Boolean).join(' · ')} data-active={active === addressOf(s) || undefined} onPointerDown={(e) => hold(e, { kind: 'session', s, from: g.id, label: plain(s.name) })} onClick={() => !justDragged.current && onOpen(addressOf(s))}>
-                  <Avatar name={s.name} look={s.avatar} appName={s.app_name} size={20} harness={s.harness} />
-                  <span className="agent__name">{plain(s.name)}</span>
-                  {g.hosts.size > 1 && s.host && s.harness !== 'Grok Bot' && <span className="agent__host">{s.host.name}</span>}
-                  <span className="presence" data-on={s.running || undefined} title={s.running ? t('presence.onTip') : t('presence.offlineTip')} />
-                </div>
-              ))}
-              {open && g.rows.length > 5 && (
-                <button className="proj__rest" onClick={() => setAll((old) => { const n = new Set(old); if (n.has(g.id)) n.delete(g.id); else n.add(g.id); return n })}>
-                  {all.has(g.id) ? t('proj.less') : t('proj.rest', { n: g.rows.length - 5 })}
-                </button>
-              )}
-            </div>
-            </div>
-          )
-        })}
-        <div className="projslot" data-drop="end" data-over={(drag?.over === 'end') || undefined} />
-        {drag?.kind === 'session' && (
-          <div className="proj proj--new" data-drop="new" data-over={(drag.over === 'new') || undefined}>＋ {t('proj.new')}</div>
-        )}
-        {naming && (
-          <form className="proj__form" onSubmit={(e) => { e.preventDefault(); const n = naming; setNaming(null); if (n.name.trim()) void act(() => api.projectMove(hostKey(n.s), n.s.id, 'new', n.name)) }}>
-            <input className="input" autoFocus placeholder={t('proj.newName')} value={naming.name} onChange={(e) => setNaming({ s: naming.s, name: e.target.value })} onKeyDown={(e) => e.key === 'Escape' && setNaming(null)} />
-            <button className="btn btn--primary btn--small" disabled={!naming.name.trim()}>{t('proj.create')}</button>
-          </form>
-        )}
-      </div>
-      {drag && <div className="dragghost" style={{ left: drag.x + 12, top: drag.y + 10 }}>{drag.label || t('proj.none')}</div>}
+    <div className="agent agent--link" data-sub={sub || undefined} title={[placeOf(s), s.cwd].filter(Boolean).join(' · ')} data-active={active || undefined} onClick={() => onOpen(addressOf(s))}>
+      <Avatar name={s.name} look={s.avatar} appName={s.app_name} size={20} harness={s.harness} />
+      <span className="agent__name">{plain(s.name)}</span>
+      {s.host && s.harness !== 'Grok Bot' && <span className="agent__host">{s.host.name}</span>}
+      <span className="presence" data-on={s.running || undefined} title={s.running ? t('presence.onTip') : t('presence.offlineTip')} />
     </div>
   )
 }
 
-/** The project tag on a session's page: click it to file the session somewhere else. */
-function ProjectPicker({ s, groups, onMoved }: { s: Session; groups: Group[]; onMoved: () => void }) {
-  const [open, setOpen] = useState(false)
-  const [name, setName] = useState<string | null>(null)
-  const now = s.group
-  const move = async (target: string, called?: string) => {
-    setOpen(false)
-    setName(null)
-    try {
-      await api.projectMove(hostKey(s), s.id, target, called)
-    } finally {
-      onMoved()
-    }
+/** The sidebar under Teams: each team, which opens its page and unfolds to its members, then the
+ *  sessions in no team (the ones worth showing: in the address book, open, active this week, or
+ *  in a conversation). Folded under Teams, only the open team shows. */
+function SideTree({ teams, sessions, wrote, folded, openTeam, active, isNew, onOpenTeam, onOpen }: { teams: TeamItem[]; sessions: Session[]; wrote: Set<string>; folded: boolean; openTeam: string | null; active: string | null; isNew: (tm: TeamItem) => boolean; onOpenTeam: (id: string) => void; onOpen: (address: string) => void }) {
+  const [unfolded, toggleUnfolded] = useKeptSet('dispatch.side.teamopen')
+  const [closed, toggleClosed] = useKeptSet('dispatch.side.closed')
+  const [all, setAll] = useState(false)
+  const byId = useMemo(() => {
+    const m = new Map<string, Session[]>()
+    for (const s of sessions) m.set(s.id.toLowerCase(), [...(m.get(s.id.toLowerCase()) ?? []), s])
+    return m
+  }, [sessions])
+  // a member by its session id, whichever machine lists it: the machine it was put in from first
+  const sessionOf = (key: string) => {
+    const list = byId.get(memberId(key)) ?? []
+    const host = key.slice(0, key.indexOf('|'))
+    return list.find((s) => hostKey(s) === host) ?? list[0] ?? null
   }
+  const inTeam = new Set(teams.flatMap((tm) => (tm.members ?? []).map(memberId)))
+  const now = Date.now()
+  const others = sessions
+    .filter((s) => !inTeam.has(s.id.toLowerCase()) && (isContact(s) || s.running || now - s.last_active < WEEK_MS || wrote.has(s.id)))
+    .sort((a, b) => Number(isContact(b)) - Number(isContact(a)) || b.last_active - a.last_active)
+  const rest = all ? others : others.slice(0, 8)
   return (
-    <span className="ppick">
-      <button className="sp__chip sp__chip--project" title={t('proj.pick')} onClick={() => setOpen(!open)}>
-        {now?.name || t('proj.none')}
-        <svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-      </button>
-      {open && (
-        <div className="picker__menu" onMouseLeave={() => name === null && setOpen(false)}>
-          <div className="picker__label">{t('proj.pick')}</div>
-          {groups.filter((g) => takesDrops(g.id)).map((g) => (
-            <button key={g.id} data-active={g.id === now?.id || undefined} onClick={() => move(g.id)}>{g.name}</button>
-          ))}
-          {name === null ? (
-            <button className="picker__new" onClick={() => setName('')}>＋ {t('proj.new')}</button>
-          ) : (
-            <form className="picker__form" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void move('new', name) }}>
-              <input className="input" autoFocus placeholder={t('proj.newName')} value={name} onChange={(e) => setName(e.target.value)} />
-            </form>
+    <div className="side__sessions">
+      {teams.length > 0 && (
+        <div className="sideteams">
+          {teams.filter((tm) => !folded || openTeam === tm.id).map((tm) => {
+            const open = unfolded.has(tm.id)
+            const members = (tm.members ?? []).map(sessionOf).filter((s): s is Session => !!s)
+            return (
+              <div key={tm.id} className="sideteam">
+                <div className="sideteam__row">
+                  <button className="sideteam__chev" title={open ? t('side.teamFold') : t('side.teamUnfold')} aria-expanded={open} onClick={() => toggleUnfolded(tm.id)}>
+                    <svg className="proj__chev" data-open={open || undefined} width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  </button>
+                  <button className="nav nav--sub" data-active={openTeam === tm.id || undefined} title={tm.name} onClick={() => onOpenTeam(tm.id)}>
+                    <TeamAvatar name={tm.name} pic={tm.avatar} size={16} />
+                    <span className="nav__label">{tm.name}</span>
+                    {isNew(tm) ? <span className="nav__dot" title={t('feed.unread')} /> : <span className="nav__n">{tm.n}</span>}
+                  </button>
+                </div>
+                {open && members.map((s) => <SideSession key={`${hostKey(s)}|${s.id}`} s={s} sub active={active === addressOf(s)} onOpen={onOpen} />)}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="proj">
+          <div className="proj__head">
+            <button className="proj__toggle" onClick={() => toggleClosed(OTHERS)}>
+              <svg className="proj__chev" data-open={!closed.has(OTHERS) || undefined} width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              <span className="proj__name">{teams.length > 0 ? t('side.others') : t('side.sessions')}</span>
+            </button>
+            <span className="proj__count">{others.length}</span>
+          </div>
+          {!closed.has(OTHERS) && rest.map((s) => <SideSession key={`${hostKey(s)}|${s.id}`} s={s} active={active === addressOf(s)} onOpen={onOpen} />)}
+          {!closed.has(OTHERS) && others.length > 8 && (
+            <button className="proj__rest" onClick={() => setAll(!all)}>{all ? t('proj.less') : t('proj.rest', { n: others.length - 8 })}</button>
           )}
         </div>
       )}
-    </span>
+    </div>
+  )
+}
+
+/** On a session's page: the teams it is in, each opening its page, and a way to put it in
+ *  another. The user does this here; a session can only propose it. */
+function SessionTeams({ s, teams, onChanged, onOpenTeam }: { s: Session; teams: TeamItem[]; onChanged: () => void; onOpenTeam: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const id = s.id.toLowerCase()
+  const mine = teams.filter((tm) => (tm.members ?? []).some((k) => memberId(k) === id))
+  const rest = teams.filter((tm) => !mine.includes(tm))
+  const join = async (tm: TeamItem) => {
+    setOpen(false)
+    try {
+      await api.teamAdd(tm.id, { key: memberKey(s), name: plain(s.name) })
+      setErr(null)
+    } catch (e) {
+      setErr(String(e))
+    }
+    onChanged()
+  }
+  return (
+    <>
+      {mine.map((tm) => (
+        <button key={tm.id} className="sp__chip sp__chip--team" title={t('sp.openTeam')} onClick={() => onOpenTeam(tm.id)}>
+          <TeamAvatar name={tm.name} pic={tm.avatar} size={14} />
+          {tm.name}
+        </button>
+      ))}
+      {rest.length > 0 && (
+        <span className="ppick">
+          <button className="sp__chip sp__chip--project" onClick={() => setOpen(!open)}>＋ {t('sp.joinTeam')}</button>
+          {open && (
+            <div className="picker__menu" onMouseLeave={() => setOpen(false)}>
+              <div className="picker__label">{t('sp.joinTeam')}</div>
+              {rest.map((tm) => (
+                <button key={tm.id} className="picker__team" onClick={() => join(tm)}>
+                  <TeamAvatar name={tm.name} pic={tm.avatar} size={14} />
+                  {tm.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </span>
+      )}
+      {err && <span className="sp__chip sp__chip--err">{err}</span>}
+    </>
   )
 }
 
@@ -4017,8 +3888,6 @@ export function App() {
   const [screen, setScreen] = useState<Screen>('feed')
   const [composeTo, setComposeTo] = useState<string | undefined>(undefined)
   const [live, setLive] = useState<Session[]>([])
-  const [suggestions, setSuggestions] = useState<MergeSuggestion[]>([])
-  const [order, setOrder] = useState<string[]>([])
   const [wrote, setWrote] = useState<Set<string>>(new Set())
   const [queued, setQueued] = useState(0)
   const [teamConflicts, setTeamConflicts] = useState(0)
@@ -4089,8 +3958,6 @@ export function App() {
     try {
       const [s, f] = await Promise.all([api.sessions(false), api.feed(100)])
       setLive(s.sessions)
-      setSuggestions(s.suggestions ?? [])
-      setOrder(s.project_order ?? [])
       setTeamConflicts(s.team_conflicts ?? 0)
       setTeamProposals(s.team_proposals ?? 0)
       setSideTeams(s.teams ?? [])
@@ -4111,9 +3978,6 @@ export function App() {
     setComposeTo(to)
     setScreen('compose')
   }
-
-  // every project there is, for the picker on a session's page
-  const groups = [...new Map(live.filter((s) => s.group).map((s) => [s.group!.id, s.group!])).values()].sort((a, b) => a.name.localeCompare(b.name))
 
   return (
     <div className="shell">
@@ -4140,16 +4004,8 @@ export function App() {
               </div>
             )
           })}
-          {/* every team, under Teams: each opens its own page (folded: only the open one) */}
-          {sideTeams.filter((tm) => !teamsFolded || (screen === 'team' && teamId === tm.id)).map((tm) => (
-            <button key={tm.id} className="nav nav--sub" data-active={(screen === 'team' && teamId === tm.id) || undefined} title={tm.name} onClick={() => openTeam(tm.id)}>
-              <TeamAvatar name={tm.name} pic={tm.avatar} size={16} />
-              <span className="nav__label">{tm.name}</span>
-              {teamNew(tm) ? <span className="nav__dot" title={t('feed.unread')} /> : <span className="nav__n">{tm.n}</span>}
-            </button>
-          ))}
         </div>
-        <SideProjects sessions={live} suggestions={suggestions} order={order} wrote={wrote} active={screen === 'session' ? sessionId : null} onOpen={openPage} reload={tick} />
+        <SideTree teams={sideTeams} sessions={live} wrote={wrote} folded={teamsFolded} openTeam={screen === 'team' ? teamId : null} active={screen === 'session' ? sessionId : null} isNew={teamNew} onOpenTeam={openTeam} onOpen={openPage} />
         <div className="side__foot">
           <button className="nav" data-active={screen === 'settings' || undefined} onClick={() => setScreen('settings')}>
             <span className="nav__icon"><Icon name="settings" size={17} /></span>
@@ -4158,11 +4014,11 @@ export function App() {
         </div>
       </nav>
       <main className="panel">
-        {screen === 'feed' && <Feed onCompose={compose} pick={pick} sessions={live} order={order} />}
+        {screen === 'feed' && <Feed onCompose={compose} pick={pick} teams={sideTeams} />}
         {screen === 'agents' && <Agents onCompose={compose} onOpenPage={openPage} />}
         {screen === 'teams' && <Teams onOpenTeam={openTeam} onChanged={tick} />}
         {screen === 'team' && teamId && <TeamPage id={teamId} onBack={() => setScreen('teams')} onCompose={compose} onOpenPage={openPage} onFeedPick={feedPick} onChanged={tick} />}
-        {screen === 'session' && sessionId && <SessionPage id={sessionId} groups={groups} onFiled={tick} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
+        {screen === 'session' && sessionId && <SessionPage id={sessionId} teams={sideTeams} onTeamsChanged={tick} onOpenTeam={openTeam} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
         {screen === 'compose' && <Compose presetTo={composeTo} onSent={() => setScreen('feed')} />}
         {screen === 'settings' && <Settings tab0={settingsTab} onWelcome={() => setWelcome(true)} />}
       </main>

@@ -504,7 +504,7 @@
         return { dispatches: heldLetter() ? [{ dispatch_id: heldLetter().dispatch, recipients: [{ kind: 'review' }] }] : [] }
       case 'sessions': {
         const all = store().sessions.filter((s) => !args.runningOnly || s.running || s.contact).map(publicSession)
-        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [], teams: demoTeams().map((t) => ({ id: t.id, name: t.name, n: t.members.length, avatar: t.avatar, last: teamPosts().map((x) => x.created).sort().pop() })) }
+        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [], teams: demoTeams().map((t) => ({ id: t.id, name: t.name, n: t.members.length, avatar: t.avatar, last: teamPosts().map((x) => x.created).sort().pop(), members: t.members.map((m) => m.key) })) }
       }
       case 'background_list':
         return { running: [], handed: [] }

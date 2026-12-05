@@ -306,7 +306,7 @@ async fn sessions(running_only: bool) -> Result<Value, String> {
         v["team_proposals"] = json!(dispatch_core::proposals::cards(&dispatch_core::proposals::pending()));
         // for the sidebar: each team, to open its page, and when something last went on in it
         let last = dispatch_core::channel::latest(&Store::open()).unwrap_or_default();
-        v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": dispatch_core::teams::distinct(&t.members).len(), "avatar": t.avatar, "last": last.get(&t.id) })).collect::<Vec<_>>());
+        v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": dispatch_core::teams::distinct(&t.members).len(), "avatar": t.avatar, "last": last.get(&t.id), "members": dispatch_core::teams::distinct(&t.members).iter().map(|m| m.key.clone()).collect::<Vec<_>>() })).collect::<Vec<_>>());
         Ok(v)
     })
     .await
