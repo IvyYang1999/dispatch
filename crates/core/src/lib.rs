@@ -39,6 +39,7 @@ pub mod review;
 pub mod send;
 pub mod settings;
 pub mod share;
+pub mod reads;
 pub mod store;
 pub mod teams;
 pub mod transcript;

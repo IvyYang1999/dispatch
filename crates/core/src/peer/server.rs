@@ -173,6 +173,17 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                     let turns = discover::lookup(&session_id).map(|s| crate::transcript::recent(&s, limit.min(100))).unwrap_or_default();
                     Response::Transcript { turns }
                 }
+                Request::Context { session_id, reader_id, reader_name, all } => {
+                    let s = if peer.verified { discover::lookup(&session_id).filter(|s| s.host.is_none()) } else { None };
+                    context_answer(&peer, s, reader_id, reader_name, all)
+                }
+                Request::Reads { session_id, limit } => {
+                    if !peer.verified {
+                        return Response::Error { message: "this pairing is not confirmed yet".into() };
+                    }
+                    let (read_it, it_read) = crate::reads::of(&session_id, None, limit.min(100));
+                    Response::Reads { read_it, it_read }
+                }
                 Request::Projects { book } => {
                     // how the user files sessions is theirs to change from a machine they confirmed, no other
                     if !peer.verified {
@@ -233,6 +244,72 @@ fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::
             RemoteSession { reach: reach::decide_with(&s, hook_on, Some(clients)), about: known.about, roles: known.roles, repo, session: s, reason: Some(why).filter(|w| *w == "asked").map(str::to_string) }
         }).collect();
     Response::Sessions { hook_installed: hook_on, sessions }
+}
+
+/// What a session here shares with a session on `peer`: this machine decides, by its own
+/// settings and teams, and only for a machine the user confirmed. The read is noted here.
+fn context_answer(peer: &PeerInfo, s: Option<crate::model::Session>, reader_id: Option<String>, reader_name: Option<String>, all: bool) -> Response {
+    if !peer.verified {
+        return Response::Error { message: "this pairing is not confirmed yet".into() };
+    }
+    let Some(s) = s else { return Response::Error { message: "no such session here".into() } };
+    let key = reader_id.as_deref().map(|id| crate::teams::member_key(Some(&peer.id), id));
+    let context = crate::share::context_for(&s, key.as_deref(), all);
+    let reader = crate::reads::Side {
+        id: reader_id.unwrap_or_else(|| "cli".into()).to_lowercase(),
+        host: Some(peer.id.clone()),
+        host_name: Some(peer.name.clone()),
+        name: reader_name.unwrap_or_default(),
+    };
+    crate::reads::context(&reader, &crate::reads::Side::of(&s), &context);
+    Response::Context { context }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    /// A teammate on another machine reads a session's latest rounds from the machine it is on,
+    /// which notes who read it; a machine the user did not confirm gets nothing.
+    #[test]
+    fn a_teammate_elsewhere_reads_the_rounds_and_the_read_is_noted_here() {
+        let root = std::env::temp_dir().join(format!("dispatch-peer-context-{}", uuid::Uuid::new_v4()));
+        store::set_thread_root(Some(root.clone()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("target.jsonl");
+        std::fs::write(&file, concat!(
+            r#"{"type":"user","timestamp":"2026-12-05T10:00:00Z","message":{"role":"user","content":"QUESTION_1"}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-05T10:00:30Z","message":{"role":"assistant","content":[{"type":"text","text":"ANSWER_1"}]}}"#, "\n",
+        )).unwrap();
+        let target = "aaaaaaaa-0000-4000-8000-00000000000a";
+        let reader = "bbbbbbbb-0000-4000-8000-00000000000b";
+        let s = crate::model::Session { harness: crate::model::Harness::Claude, id: target.into(), short_id: "aaaaaaaa".into(), name: Some("Shop".into()),
+            cwd: None, title: None, last_active: 0, running: false, desktop: false, host_session_id: None, status: None,
+            transcript: Some(file.to_string_lossy().to_string()), host: None, project: None, app_name: None };
+        crate::teams::change(|b| b.create("Shop team", vec![
+            crate::teams::Member { key: format!("|{target}"), name: "Shop".into() },
+            crate::teams::Member { key: format!("p1|{reader}"), name: "Web".into() },
+        ])).unwrap();
+        let peer: PeerInfo = serde_json::from_value(serde_json::json!({ "id": "p1", "name": "mini", "public_key": "00" })).unwrap();
+
+        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some(reader.into()), Some("Web".into()), false) else { panic!("expected context") };
+        assert_eq!(context["share"], "rounds");
+        assert!(context.to_string().contains("QUESTION_1"));
+        let noted = crate::reads::list();
+        assert_eq!(noted.len(), 1);
+        assert_eq!((noted[0].reader.id.as_str(), noted[0].reader.host.as_deref(), noted[0].target.id.as_str(), noted[0].rounds), (reader, Some("p1"), target, 1));
+
+        // someone else on that machine: the default, nothing read, nothing noted
+        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some("cccccccc-0000-4000-8000-00000000000c".into()), None, false) else { panic!("expected context") };
+        assert_eq!(context["share"], "basic");
+        assert!(!context.to_string().contains("QUESTION_1"));
+        assert_eq!(crate::reads::list().len(), 1);
+
+        let unconfirmed: PeerInfo = serde_json::from_value(serde_json::json!({ "id": "p1", "name": "mini", "public_key": "00", "verified": false })).unwrap();
+        assert!(matches!(context_answer(&unconfirmed, Some(s), Some(reader.into()), None, false), Response::Error { .. }));
+        store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(test)]

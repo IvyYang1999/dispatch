@@ -362,7 +362,26 @@
       rounds.push({ _at: l.at, user: turn('user', l.body, l.at, true, from.host_name ? `${from.name} @ ${from.host_name}` : from.name), replies: answer ? [turn('assistant', answer.body, answer.at)] : [] })
     }
     rounds.sort((x, y) => x._at - y._at)
-    return { session: publicSession(s), dispatches, rounds: rounds.map(({ _at, ...r }) => r), transcript_available: true }
+    return { session: publicSession(s), dispatches, rounds: rounds.map(({ _at, ...r }) => r), transcript_available: true, reads: readsOf(s) }
+  }
+
+  // who read whom, as reads.jsonl notes it: teammates on other machines read Web's latest
+  // rounds, API saw its questions in a search, and Web read API's questions
+  function readsOf(s) {
+    const side = (key) => {
+      const x = sessionOf(key)
+      return { id: x.id, host: x.host ? x.host.id : null, host_name: x.host ? x.host.name : null, name: x.name }
+    }
+    const at = (min) => new Date(store().now - min * MIN).toISOString()
+    const team = [L('Storefront release', '商城发版')]
+    const all = [
+      { at: at(25), reader: side('release'), target: side('web'), via: 'context', level: 'rounds', questions: 6, rounds: 2, team },
+      { at: at(75), reader: side('qa'), target: side('web'), via: 'context', level: 'rounds', questions: 6, rounds: 4, team },
+      { at: at(4 * 60 + 50), reader: side('web'), target: side('api'), via: 'context', level: 'asks', questions: 5, rounds: 0 },
+      { at: at(5 * 60 + 5), reader: side('api'), target: side('web'), via: 'list', level: 'asks', questions: 3, rounds: 0 },
+    ]
+    const is = (x) => x.id === s.id && (x.host ?? null) === (s.host ? s.host.id : null)
+    return { read_it: all.filter((r) => is(r.target)), it_read: all.filter((r) => is(r.reader)), elsewhere: false }
   }
 
   const heldLetter = () => store().letters.find((l) => l.id === store().heldId && l.kind === 'review')

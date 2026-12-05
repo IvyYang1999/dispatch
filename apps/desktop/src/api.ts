@@ -274,11 +274,31 @@ export interface Round {
   user: Turn | null
   replies: Turn[]
 }
+/** One side of a read: a session here (`host` none) or on a paired machine. */
+export interface ReadSide {
+  id: string
+  host?: string | null
+  host_name?: string | null
+  name: string
+}
+/** A session was handed another's recent questions or latest rounds (`reads.rs`). */
+export interface ReadEntry {
+  at: string
+  reader: ReadSide
+  target: ReadSide
+  via: 'context' | 'list'
+  level: 'asks' | 'rounds'
+  questions: number
+  rounds: number
+  team?: string[]
+}
 export interface SessionPageData {
   session: Session
   dispatches: (Dispatch & { direction: 'in' | 'out' })[]
   rounds: Round[]
   transcript_available: boolean
+  /** Who read it and whom it read; `elsewhere` when its machine did not answer. */
+  reads?: { read_it: ReadEntry[]; it_read: ReadEntry[]; elsewhere: boolean }
 }
 /** One message held for review, as the review window shows it. */
 export interface ReviewInfo {

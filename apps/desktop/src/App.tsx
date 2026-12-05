@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type ReadEntry, type ReadSide, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -1385,7 +1385,54 @@ function hhmm(at: string | null | undefined): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function SessionPage({ id, teams, onTeamsChanged, onOpenTeam, onCompose, onFeedPick, onBack }: { id: string; teams: TeamItem[]; onTeamsChanged: () => void; onOpenTeam: (id: string) => void; onCompose: (to: string) => void; onFeedPick: (dispatchId: string) => void; onBack: () => void }) {
+/** Who read a session's recent questions or latest rounds, and whose it read: when, what it
+ *  was handed, and the team that let it see the rounds. */
+function SessionReads({ reads, onOpenPage }: { reads: NonNullable<SessionPageData['reads']>; onOpenPage: (id: string) => void }) {
+  const [way, setWay] = useState<'read_it' | 'it_read'>(reads.read_it.length === 0 && reads.it_read.length > 0 ? 'it_read' : 'read_it')
+  const list = reads[way]
+  const other = (r: ReadEntry): ReadSide => (way === 'read_it' ? r.reader : r.target)
+  const what = (r: ReadEntry) => {
+    const parts = [r.level === 'rounds' ? t('sp.reads.rounds', { n: r.rounds }) : t('sp.reads.asks', { n: r.questions })]
+    if (r.via === 'list') parts.push(t('sp.reads.inList'))
+    if (r.team && r.team.length > 0) parts.push(t('sp.reads.team', { team: r.team.join(t('sp.reads.and')) }))
+    return parts.join(' · ')
+  }
+  return (
+    <section className="sp__card sp__reads">
+      <div className="sp__histhead">
+        <span className="sp__label">{t('sp.reads')}</span>
+        <span className="seg seg--small">
+          {(['read_it', 'it_read'] as const).map((k) => (
+            <button key={k} data-active={way === k || undefined} onClick={() => setWay(k)}>
+              {t(k === 'read_it' ? 'sp.reads.readIt' : 'sp.reads.itRead')} <i>{reads[k].length}</i>
+            </button>
+          ))}
+        </span>
+      </div>
+      {reads.elsewhere && <p className="sp__detail">{t('sp.reads.elsewhere')}</p>}
+      {list.length === 0 ? (
+        <p className="sp__detail">{t(way === 'read_it' ? 'sp.reads.emptyIn' : 'sp.reads.emptyOut')}</p>
+      ) : (
+        <div className="sp__tielist sp__readlist">
+          {list.map((r, i) => {
+            const o = other(r)
+            const known = o.id !== 'cli'
+            return (
+              <button key={`${r.at}-${i}`} className="sp__tie sp__read" disabled={!known} onClick={() => known && onOpenPage(o.host ? `${o.host}/${o.id}` : o.id)}>
+                <Avatar name={o.name || '?'} size={18} />
+                <span className="sp__tiename">{withHost(plain(o.name || o.id.slice(0, 8)), o.host_name)}</span>
+                <span className="sp__readwhat">{what(r)}</span>
+                <span className="sp__readat">{localStamp(r.at)}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function SessionPage({ id, teams, onTeamsChanged, onOpenTeam, onOpenPage, onCompose, onFeedPick, onBack }: { id: string; teams: TeamItem[]; onTeamsChanged: () => void; onOpenTeam: (id: string) => void; onOpenPage: (id: string) => void; onCompose: (to: string) => void; onFeedPick: (dispatchId: string) => void; onBack: () => void }) {
   const lang = useLang()
   const [page, setPage] = useState<SessionPageData | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -1510,6 +1557,8 @@ function SessionPage({ id, teams, onTeamsChanged, onOpenTeam, onCompose, onFeedP
               </div>
             )}
           </section>
+
+          {page.reads && <SessionReads key={id} reads={page.reads} onOpenPage={onOpenPage} />}
 
           <section className="sp__card sp__history">
             <div className="sp__histhead">
@@ -4018,7 +4067,7 @@ export function App() {
         {screen === 'agents' && <Agents onCompose={compose} onOpenPage={openPage} />}
         {screen === 'teams' && <Teams onOpenTeam={openTeam} onChanged={tick} />}
         {screen === 'team' && teamId && <TeamPage id={teamId} onBack={() => setScreen('teams')} onCompose={compose} onOpenPage={openPage} onFeedPick={feedPick} onChanged={tick} />}
-        {screen === 'session' && sessionId && <SessionPage id={sessionId} teams={sideTeams} onTeamsChanged={tick} onOpenTeam={openTeam} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
+        {screen === 'session' && sessionId && <SessionPage id={sessionId} teams={sideTeams} onTeamsChanged={tick} onOpenTeam={openTeam} onOpenPage={openPage} onCompose={compose} onFeedPick={feedPick} onBack={() => setScreen('agents')} />}
         {screen === 'compose' && <Compose presetTo={composeTo} onSent={() => setScreen('feed')} />}
         {screen === 'settings' && <Settings tab0={settingsTab} onWelcome={() => setWelcome(true)} />}
       </main>
