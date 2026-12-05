@@ -312,6 +312,43 @@ pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
     Ok(json!({ "team": team_json(&team), "count": entries.len(), "entries": entries[skip..] }))
 }
 
+/// When something last went on in each team, as a letter's `created`: the newest post to its
+/// channel or message between two of its members, leaving out what still waits for the user's
+/// review (as `activity` does). One pass over the letters, for the mark on a team in the sidebar.
+pub fn latest(store: &Store) -> Result<std::collections::HashMap<String, String>> {
+    let book = crate::teams::load();
+    let teams: Vec<(String, std::collections::HashSet<String>)> =
+        book.teams.iter().map(|t| (t.id.clone(), t.members.iter().map(|m| crate::teams::parts(&m.key).1.to_lowercase()).collect())).collect();
+    let mut out: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut bump = |team: &str, at: &str| {
+        let e = out.entry(team.to_string()).or_default();
+        if at > e.as_str() {
+            *e = at.to_string();
+        }
+    };
+    for l in store.list(None, false)? {
+        if l.status == store::REVIEW {
+            continue;
+        }
+        if let Some(c) = &l.channel {
+            bump(&c.team, &l.created);
+            continue;
+        }
+        let a = crate::teams::member_key(l.from_host.as_deref(), &l.from);
+        let b = crate::teams::member_key(l.to_host.as_deref(), &l.to);
+        if crate::teams::same(&a, &b) {
+            continue;
+        }
+        let (a, b) = (crate::teams::parts(&a).1.to_lowercase(), crate::teams::parts(&b).1.to_lowercase());
+        for (id, ids) in &teams {
+            if ids.contains(&a) && ids.contains(&b) {
+                bump(id, &l.created);
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +411,8 @@ mod tests {
         assert_eq!((v["team"]["about"].as_str(), v["team"]["brief"].as_str()), (Some("The shop"), Some("Ship on Fridays.")));
         assert_eq!(activity(&store, &id, 1).unwrap()["entries"].as_array().unwrap().len(), 1, "the latest only");
         assert!(activity(&store, "t-none", 5).is_err());
+        // the newest of what the page shows, not the messages outside the team after it
+        assert_eq!(latest(&store).unwrap().get(&id).map(String::as_str), Some("2026-12-03 11:00"));
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -216,6 +216,20 @@
       .map((s) => ({ key: `${s.host ? s.host.id : ''}|${s.id}`, name: s.name, state: 'here', machine: s.host ? s.host.name : null, session: publicSession(s) }))
     return [{ id: 'team-storefront', name: L('Storefront release', '商城发版'), created: Date.now() - 3 * 24 * 60 * MIN, about: L('Ship the storefront every week', '每周发一次商城'), brief: '', avatar: { emoji: '🚀', color: '#e8f0fe' }, members }]
   }
+  // what was posted to the demo team's channel, as the app's clock writes it
+  const stampOf = (ms) => {
+    const d = new Date(ms)
+    const p = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  }
+  const teamPosts = () => {
+    const rel = sessionOf('release')
+    const post = (agoMin, from, body, named) => ({ dispatch_id: `post-${agoMin}`, kind: 'post', reply: false, from: from ? from.name : L('You', '你'), from_key: from ? `${from.host ? from.host.id : ''}|${from.id}` : null, by_user: !from, created: stampOf(store().now - agoMin * MIN), body, named, to: [] })
+    return [
+      post(27 * 60, rel, L('Release freeze starts Friday noon: nothing merges to main after that until 1.5 is out.', '周五中午开始封版：1.5 发出去之前，main 不再合并任何东西。'), []),
+      post(30, null, L('1.5 goes out Monday morning. Please run the full suite on Sunday night.', '1.5 周一上午发。周日晚上请跑一遍全量测试。'), [sessionOf('qa').name]),
+    ]
+  }
   const partyOf = (key) => {
     if (key === 'you') {
       const m = store().me
@@ -490,12 +504,16 @@
         return { dispatches: heldLetter() ? [{ dispatch_id: heldLetter().dispatch, recipients: [{ kind: 'review' }] }] : [] }
       case 'sessions': {
         const all = store().sessions.filter((s) => !args.runningOnly || s.running || s.contact).map(publicSession)
-        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [], teams: demoTeams().map((t) => ({ id: t.id, name: t.name, n: t.members.length, avatar: t.avatar })) }
+        return { hook_installed: true, sessions: all, suggestions: suggestions(), project_order: book().order || [], teams: demoTeams().map((t) => ({ id: t.id, name: t.name, n: t.members.length, avatar: t.avatar, last: teamPosts().map((x) => x.created).sort().pop() })) }
       }
       case 'background_list':
         return { running: [], handed: [] }
       case 'teams_view':
         return { teams: demoTeams(), suggestions: [], conflicts: [], proposals: [] }
+      case 'team_activity': {
+        const entries = teamPosts()
+        return { team: { id: args.team, name: L('Storefront release', '商城发版') }, count: entries.length, entries }
+      }
       case 'project_move': {
         const one = store().sessions.find((x) => x.id === args.id && (x.host ? x.host.id : '') === args.host)
         if (!one) throw new Error(`no such session: ${args.id}`)

@@ -824,6 +824,16 @@ button.setup__head:hover { background: var(--row-hover); }
 .navfold__toggle:hover { background: var(--nav-active); color: var(--text-strong); }
 .nav--sub .nav__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav__n { flex: none; font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.nav__dot, .trow__dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.trow[data-unread] .trow__title { color: var(--text-strong); font-weight: 700; }
+/* a team's first tab: its channel, then the conversations between two of its members */
+
+.tfeed__pic { flex: none; display: flex; }
+.tfeed__chan .trow__last { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tfeed__head { margin: 12px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--text-faint); }
+.tfeed__none { padding: 6px 8px; font-size: 12px; line-height: 1.5; color: var(--text-faint); }
+.tact[data-static] { cursor: default; }
+.tact[data-static]:hover { background: none; }
 
 /* a team in the list on the teams screen */
 .teamrow { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px 10px 16px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); text-align: left; }

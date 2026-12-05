@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberId, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -827,6 +827,113 @@ const CROSS = 'cross'
 /** A conversation's time on this machine's clock, in ms. */
 const stamp = (at: string) => new Date(at.replace(' ', 'T')).getTime() || 0
 
+/** A conversation in a list: its two sides, what it is about, when, and where it stands. */
+function ThreadRow({ th, selected, unread, onSelect }: { th: Thread; selected?: boolean; unread?: boolean; onSelect: () => void }) {
+  return (
+    <div className="row trow" data-selected={selected || undefined} data-unread={unread || undefined} onClick={onSelect}>
+      <span className="pair">
+        <Avatar name={th.a.name} look={th.a.avatar} appName={th.a.app_name} size={22} unknown={th.a.unknown} harness={th.a.harness} />
+        <Avatar name={th.b.name} look={th.b.avatar} appName={th.b.app_name} size={22} unknown={th.b.unknown} harness={th.b.harness} />
+      </span>
+      <div className="row__main">
+        <div className="row__line">
+          <span className="trow__title">{th.title || firstLine(th.last.body)}</span>
+          {unread && <span className="trow__dot" title={t('feed.unread')} />}
+          <span className="row__time">{when(th.last_at)}</span>
+        </div>
+        <div className="row__line">
+          <span className="trow__names trow__names--sub">
+            <span className="trow__name" title={th.a.host_name ?? ''}>{plain(th.a.name)}</span>
+            <span className="trow__sep">⇄</span>
+            <span className="trow__name" title={th.b.host_name ?? ''}>{plain(th.b.name)}</span>
+          </span>
+          {th.attention && <Badge kind={th.attention} />}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** One conversation: its two sides, and every message with where it stands. It opens at its
+ *  newest message, and stays there as new ones come in unless the user scrolled up. */
+function ThreadPane({ th, onCompose, act, onSaved }: { th: Thread; onCompose: (to?: string) => void; act: (f: () => Promise<unknown>) => void; onSaved: () => void }) {
+  useLang()
+  const { open, notice, clear, say } = useOpen()
+  const [editing, setEditing] = useState<EditTarget | null>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const pinned = useRef(true)
+  const edit = (p: Party) => setEditing(p.person ? { address: '', name: p.name, me: true, avatar: p.avatar } : { address: p.address!, name: p.app_name ?? p.name, contact: p.contact, about: p.about, avatar: p.avatar })
+  // a subject line marks where a new exchange begins, in a conversation that has had several
+  const topics = th.messages.filter((m) => m.title).length
+  useEffect(() => {
+    const el = scroller.current
+    if (el && pinned.current) el.scrollTop = el.scrollHeight
+  }, [th.key, th.messages.length])
+  return (
+    <>
+    <div className="convo__head">
+      <PartyCard p={th.a} onCompose={onCompose} onOpen={open} onEdit={edit} />
+      <PartyCard p={th.b} onCompose={onCompose} onOpen={open} onEdit={edit} />
+    </div>
+    <div
+      className="convo__msgs"
+      ref={scroller}
+      onScroll={(e) => {
+        const el = e.currentTarget
+        pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+      }}
+    >
+      {th.count > th.messages.length && <div className="convo__more">{t('thread.more', { n: th.count - th.messages.length })}</div>}
+      {th.messages.map((m) => {
+        const who = m.side === 'a' ? th.a : th.b
+        return (
+          <div key={m.letter_id} className="tmsg" data-topic={(topics > 1 && m.title) || undefined}>
+            <Avatar name={who.name} look={who.avatar} appName={who.app_name} size={28} unknown={who.unknown} harness={who.harness} />
+            <div className="tmsg__main">
+            <div className="tmsg__head">
+              <span className="tmsg__who">{plain(who.name)}</span>
+              <span className="tmsg__at">{when(m.at)}</span>
+            </div>
+            <div className="tmsg__body">
+              <Clamp text={m.body} />
+            </div>
+            <div className="tmsg__foot">
+              <span className="tmsg__stage" data-kind={m.kind}>{m.stage}</span>
+              {m.also_to && m.also_to.length > 0 && <span className="tmsg__also">{t('thread.alsoTo', { n: m.also_to.join('、') })}</span>}
+              {(m.kind === 'queued' || m.kind === 'failed') && (
+                <>
+                  <button className="btn btn--ghost btn--small" onClick={() => act(() => api.retry(m.letter_id))}>{t('action.retry')}</button>
+                  <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.cancel')}</button>
+                </>
+              )}
+              {m.kind === 'review' && (
+                <>
+                  <button className="btn btn--primary btn--small" onClick={() => act(() => api.reviewOpen())}>{t('action.review')}</button>
+                  <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.cancel')}</button>
+                </>
+              )}
+              {m.kind === 'held' && (
+                <>
+                  <button className="btn btn--primary btn--small" onClick={() => act(() => api.retry(m.letter_id))}>{t('action.approve')}</button>
+                  <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.reject')}</button>
+                </>
+              )}
+            </div>
+            </div>
+          </div>
+        )
+      })}
+    </div>
+    {notice && (
+      <div className="notice convo__notice" onClick={clear}>
+        {notice}
+      </div>
+    )}
+      {editing && <ContactEditor target={editing} onClose={() => setEditing(null)} onSaved={(text) => { say(text); onSaved() }} />}
+    </>
+  )
+}
+
 function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) => void; pick: string | null; sessions: Session[]; order: string[] }) {
   const lang = useLang()
   const [items, setItems] = useState<Thread[]>([])
@@ -850,11 +957,6 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
   const [picked, setPicked] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [err, setErr] = useState<string | null>(null)
-  const { open, notice, clear, say } = useOpen()
-  const [editing, setEditing] = useState<EditTarget | null>(null)
-  const scroller = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  const edit = (p: Party) => setEditing(p.person ? { address: '', name: p.name, me: true, avatar: p.avatar } : { address: p.address!, name: p.app_name ?? p.name, contact: p.contact, about: p.about, avatar: p.avatar })
   // picked in the menu bar (a dispatch): show the conversation it is in, whatever the filter
   useEffect(() => {
     if (pick) {
@@ -915,17 +1017,6 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
     return [...by.values()].sort((x, y) => tail.indexOf(x.id) - tail.indexOf(y.id) || at(x.id) - at(y.id) || y.latest - x.latest)
   }, [shown, sessions, order, lang])
   const isClosed = (id: string) => (id === OLDER ? !closed.has(id) : closed.has(id))
-  // a subject line marks where a new exchange begins, in a conversation that has had several
-  const topics = current ? current.messages.filter((m) => m.title).length : 0
-
-  // a conversation opens at its newest message, and stays there as new ones come in
-  useEffect(() => {
-    pinned.current = true
-  }, [current?.key])
-  useEffect(() => {
-    const el = scroller.current
-    if (el && pinned.current) el.scrollTop = el.scrollHeight
-  }, [current?.key, current?.messages.length])
 
   const act = async (f: () => Promise<unknown>) => {
     try {
@@ -969,99 +1060,18 @@ function Feed({ onCompose, pick, sessions, order }: { onCompose: (to?: string) =
                   <span className="fgroup__count">{sec.rows.length}</span>
                 </button>
               )}
-              {(byTime || !isClosed(sec.id)) && sec.rows.map((th) => (
-                <div key={th.key} className="row trow" data-selected={current?.key === th.key || undefined} onClick={() => setSelected(th.key)}>
-                  <span className="pair">
-                    <Avatar name={th.a.name} look={th.a.avatar} appName={th.a.app_name} size={22} unknown={th.a.unknown} harness={th.a.harness} />
-                    <Avatar name={th.b.name} look={th.b.avatar} appName={th.b.app_name} size={22} unknown={th.b.unknown} harness={th.b.harness} />
-                  </span>
-                  <div className="row__main">
-                    <div className="row__line">
-                      <span className="trow__title">{th.title || firstLine(th.last.body)}</span>
-                      <span className="row__time">{when(th.last_at)}</span>
-                    </div>
-                    <div className="row__line">
-                      <span className="trow__names trow__names--sub">
-                        <span className="trow__name" title={th.a.host_name ?? ''}>{plain(th.a.name)}</span>
-                        <span className="trow__sep">⇄</span>
-                        <span className="trow__name" title={th.b.host_name ?? ''}>{plain(th.b.name)}</span>
-                      </span>
-                      {th.attention && <Badge kind={th.attention} />}
-                    </div>
-                  </div>
-                </div>
-              ))}
+              {(byTime || !isClosed(sec.id)) && sec.rows.map((th) => <ThreadRow key={th.key} th={th} selected={current?.key === th.key} onSelect={() => setSelected(th.key)} />)}
             </div>
           ))}
         </div>
         <aside className="convo">
           {current ? (
-            <>
-              <div className="convo__head">
-                <PartyCard p={current.a} onCompose={onCompose} onOpen={open} onEdit={edit} />
-                <PartyCard p={current.b} onCompose={onCompose} onOpen={open} onEdit={edit} />
-              </div>
-              <div
-                className="convo__msgs"
-                ref={scroller}
-                onScroll={(e) => {
-                  const el = e.currentTarget
-                  pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-                }}
-              >
-                {current.count > current.messages.length && <div className="convo__more">{t('thread.more', { n: current.count - current.messages.length })}</div>}
-                {current.messages.map((m) => {
-                  const who = m.side === 'a' ? current.a : current.b
-                  return (
-                    <div key={m.letter_id} className="tmsg" data-topic={(topics > 1 && m.title) || undefined}>
-                      <Avatar name={who.name} look={who.avatar} appName={who.app_name} size={28} unknown={who.unknown} harness={who.harness} />
-                      <div className="tmsg__main">
-                      <div className="tmsg__head">
-                        <span className="tmsg__who">{plain(who.name)}</span>
-                        <span className="tmsg__at">{when(m.at)}</span>
-                      </div>
-                      <div className="tmsg__body">
-                        <Clamp text={m.body} />
-                      </div>
-                      <div className="tmsg__foot">
-                        <span className="tmsg__stage" data-kind={m.kind}>{m.stage}</span>
-                        {m.also_to && m.also_to.length > 0 && <span className="tmsg__also">{t('thread.alsoTo', { n: m.also_to.join('、') })}</span>}
-                        {(m.kind === 'queued' || m.kind === 'failed') && (
-                          <>
-                            <button className="btn btn--ghost btn--small" onClick={() => act(() => api.retry(m.letter_id))}>{t('action.retry')}</button>
-                            <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.cancel')}</button>
-                          </>
-                        )}
-                        {m.kind === 'review' && (
-                          <>
-                            <button className="btn btn--primary btn--small" onClick={() => act(() => api.reviewOpen())}>{t('action.review')}</button>
-                            <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.cancel')}</button>
-                          </>
-                        )}
-                        {m.kind === 'held' && (
-                          <>
-                            <button className="btn btn--primary btn--small" onClick={() => act(() => api.retry(m.letter_id))}>{t('action.approve')}</button>
-                            <button className="btn btn--ghost btn--small" onClick={() => act(() => api.cancel(m.letter_id))}>{t('action.reject')}</button>
-                          </>
-                        )}
-                      </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-              {notice && (
-                <div className="notice convo__notice" onClick={clear}>
-                  {notice}
-                </div>
-              )}
-            </>
+            <ThreadPane key={current.key} th={current} onCompose={onCompose} act={act} onSaved={load} />
           ) : (
             <div className="empty">{t('thread.pick')}</div>
           )}
         </aside>
       </div>
-      {editing && <ContactEditor target={editing} onClose={() => setEditing(null)} onSaved={(text) => { say(text); load() }} />}
     </>
   )
 }
@@ -2593,69 +2603,85 @@ function TeamComposer({ team, onPosted }: { team: Team; onPosted: () => void }) 
 /** `今天`, `昨天` or `12-01`, from a letter's `2026-12-03 15:18` (this machine's clock). */
 const letterDay = (created: string) => dayOf(`${created.slice(0, 10)}T00:00:00`)
 
-/** What went on in a team, oldest first and the newest at the foot as in a conversation: what
- *  was posted to its channel and what its members wrote each other. One opens its conversation. */
-function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispatchId: string) => void }) {
-  const lang = useLang()
-  const [act, setAct] = useState<TeamActivity | null>(null)
-  const feed = useRef<HTMLDivElement>(null)
-  const load = useCallback(() => {
-    api.teamActivity(team.id, 80).then(setAct).catch(() => setAct({ team: { id: team.id, name: team.name }, count: 0, entries: [] }))
-  }, [team.id])
-  useEffect(() => {
-    load()
-    const h = setInterval(load, 10000)
-    const un = listen('dispatch:changed', () => load())
-    return () => {
-      clearInterval(h)
-      un.then((f) => f())
+/** What the user has seen in the app, by key: the time of the newest thing seen there, as the
+ *  app shows times (`YYYY-MM-DD HH:MM`). A team's channel, a conversation, a team as a whole.
+ *  Kept on this machine only. */
+const SEEN_KEY = 'dispatch.seen'
+function readSeen(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}')
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
+/** What was seen, and a way to mark more: each key moves only forward. Every mark reads what is
+ *  stored first, so two parts of the app marking at once keep each other's marks. */
+function useSeen(): [Record<string, string>, (marks: [string, string | null | undefined][]) => void] {
+  const [seen, setSeen] = useState(readSeen)
+  const mark = useCallback((marks: [string, string | null | undefined][]) => {
+    const next = readSeen()
+    let changed = false
+    for (const [k, at] of marks) {
+      if (at && (!next[k] || at > next[k])) {
+        next[k] = at
+        changed = true
+      }
     }
-  }, [load])
+    if (!changed) return
+    try {
+      localStorage.setItem(SEEN_KEY, JSON.stringify(next))
+    } catch {
+      /* for now only */
+    }
+    setSeen(next)
+  }, [])
+  return [seen, mark]
+}
+
+/** A team's channel: what was posted to it, oldest first and the newest at the foot as in a
+ *  conversation, and where to post. A post that named members opens its conversation. */
+function TeamChannel({ team, posts, loaded, onFeedPick, onPosted }: { team: Team; posts: TeamEntry[]; loaded: boolean; onFeedPick: (dispatchId: string) => void; onPosted: () => void }) {
+  useLang()
+  const feed = useRef<HTMLDivElement>(null)
   // keep the newest in view when something arrives
-  const last = act?.entries[act.entries.length - 1]?.dispatch_id
+  const last = posts[posts.length - 1]?.dispatch_id
   useEffect(() => {
     const el = feed.current
     if (el) el.scrollTop = el.scrollHeight
   }, [last])
-  const join = (names: string[]) => names.join(lang === 'zh' ? '、' : ', ')
   const byKey = new Map(team.members.map((m) => [memberId(m.key), m]))
-  // messages between two members on another machine are kept there, not here
-  const elsewhere = team.members.some((m) => m.machine)
   let lastDay = ''
   return (
     <>
       <div className="tp__feed" ref={feed}>
-        {act && act.entries.length === 0 && <div className="tp__empty">{t('teams.activity.empty')}</div>}
-        {act?.entries.map((e) => {
+        {loaded && posts.length === 0 && <div className="tp__empty">{t('teams.channel.empty')}</div>}
+        {posts.map((e) => {
           const day = letterDay(e.created)
           const head = day !== lastDay ? day : null
           lastDay = day
           const who = e.from_key ? byKey.get(memberId(e.from_key)) : undefined
           const name = e.by_user ? t('teams.channel.you') : plain(who?.session?.name ?? e.from)
+          const opens = e.named.length > 0
           return (
             <div key={e.dispatch_id + e.created + e.from}>
               {head && <div className="sp__day">{head}</div>}
               <div
                 className="tact"
-                role="button"
-                tabIndex={0}
-                title={t('teams.activity.open')}
+                role={opens ? 'button' : undefined}
+                tabIndex={opens ? 0 : undefined}
+                data-static={!opens || undefined}
+                title={opens ? t('teams.activity.open') : undefined}
                 onClick={(ev) => {
-                  if ((ev.target as HTMLElement).closest('button')) return
+                  if (!opens || (ev.target as HTMLElement).closest('button')) return
                   onFeedPick(e.dispatch_id)
                 }}
-                onKeyDown={(ev) => ev.key === 'Enter' && onFeedPick(e.dispatch_id)}
+                onKeyDown={(ev) => opens && ev.key === 'Enter' && onFeedPick(e.dispatch_id)}
               >
                 <Avatar name={name} look={who?.session?.avatar} appName={who?.session?.app_name} size={26} />
                 <div className="tact__main">
                   <div className="tact__meta">
                     <span className="tact__from">{name}</span>
-                    {e.kind === 'post' ? (
-                      <span className="tact__tag" data-kind="post">{t('teams.activity.post')}</span>
-                    ) : (
-                      <span className="tact__to">{t('teams.activity.to', { list: join(e.to.map((r) => plain(r.name))) })}</span>
-                    )}
-                    {e.reply && <span className="tact__tag">{t('teams.activity.reply')}</span>}
                     {e.named.map((n) => (
                       <span key={n} className="tpost__at">@{plain(n)}</span>
                     ))}
@@ -2667,10 +2693,120 @@ function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispa
             </div>
           )
         })}
-        {act && elsewhere && <div className="tp__local">{t('teams.activity.local')}</div>}
       </div>
-      {team.members.length > 1 ? <TeamComposer team={team} onPosted={load} /> : <div className="tp__foot team__note">{t('teams.one_left')}</div>}
+      {team.members.length > 1 ? <TeamComposer team={team} onPosted={onPosted} /> : <div className="tp__foot team__note">{t('teams.one_left')}</div>}
     </>
+  )
+}
+
+const CHANNEL = 'channel'
+
+/** A team's first tab, laid out as Dispatch's list: its channel first, then every conversation
+ *  between two of its members, newest first. A dot marks one with something new since it was
+ *  last open here; the first time a team's page opens, what is there already counts as seen. */
+function TeamFeed({ team, onCompose, onFeedPick }: { team: Team; onCompose: (to?: string) => void; onFeedPick: (dispatchId: string) => void }) {
+  const lang = useLang()
+  const [activity, setActivity] = useState<TeamActivity | null>(null)
+  const [threads, setThreads] = useState<Thread[] | null>(null)
+  const [selected, setSelected] = useState<string>(CHANNEL)
+  const [err, setErr] = useState<string | null>(null)
+  const [seen, markSeen] = useSeen()
+  const load = useCallback(async () => {
+    const [a, th] = await Promise.all([
+      api.teamActivity(team.id, 80).catch((): TeamActivity => ({ team: { id: team.id, name: team.name }, count: 0, entries: [] })),
+      api.threads().then((r) => r.threads).catch((e) => {
+        setErr(String(e))
+        return null
+      }),
+    ])
+    setActivity(a)
+    if (th) {
+      setThreads(th)
+      setErr(null)
+    }
+  }, [team.id, team.name, lang])
+  useEffect(() => {
+    load()
+    const h = setInterval(load, 10000)
+    const un = listen('dispatch:changed', () => load())
+    return () => {
+      clearInterval(h)
+      un.then((f) => f())
+    }
+  }, [load])
+  const act = async (f: () => Promise<unknown>) => {
+    try {
+      await f()
+      setErr(null)
+    } catch (e) {
+      setErr(String(e))
+    }
+    load()
+  }
+
+  // a member by its session id, whichever machine it was put in from
+  const ids = useMemo(() => new Set(team.members.map((m) => memberId(m.key))), [team.members])
+  const pairs = useMemo(
+    () =>
+      (threads ?? [])
+        .filter((th) => !th.a.person && !th.b.person && th.a.id.toLowerCase() !== th.b.id.toLowerCase() && ids.has(th.a.id.toLowerCase()) && ids.has(th.b.id.toLowerCase()))
+        .sort((x, y) => stamp(y.last_at) - stamp(x.last_at)),
+    [threads, ids],
+  )
+  const posts = useMemo(() => (activity?.entries ?? []).filter((e) => e.kind === 'post'), [activity])
+  const lastPost = posts[posts.length - 1]
+  const chanKey = `team:${team.id}:channel`
+  const firstKey = `team:${team.id}:feed`
+  const current = selected === CHANNEL ? null : pairs.find((th) => th.key === selected) ?? null
+
+  // the first time: what is there already counts as seen
+  useEffect(() => {
+    if (!activity || !threads || seen[firstKey]) return
+    markSeen([[firstKey, '1'], [chanKey, lastPost?.created], ...pairs.map((th): [string, string] => [th.key, th.last_at])])
+  }, [activity, threads, seen, firstKey, chanKey, lastPost, pairs, markSeen])
+  // what is open is seen, and so is what arrives in it
+  const openAt = current ? current.last_at : lastPost?.created
+  useEffect(() => {
+    if (seen[firstKey]) markSeen([[current ? current.key : chanKey, openAt]])
+  }, [current?.key, openAt, chanKey, firstKey, seen[firstKey], markSeen])
+  const unread = (key: string, at: string | undefined) => !!seen[firstKey] && !!at && (!seen[key] || at > seen[key])
+
+  const byKey = new Map(team.members.map((m) => [memberId(m.key), m]))
+  const poster = lastPost ? (lastPost.by_user ? t('teams.channel.you') : plain((lastPost.from_key ? byKey.get(memberId(lastPost.from_key))?.session?.name : null) ?? lastPost.from)) : ''
+  // messages between two members on another machine are kept there, not here
+  const elsewhere = team.members.some((m) => m.machine)
+  return (
+    <div className="split tfeed">
+      <div className="list tlist">
+        {err && <div className="empty">{err}</div>}
+        <div className="row trow tfeed__chan" data-selected={selected === CHANNEL || undefined} data-unread={unread(chanKey, lastPost?.created) || undefined} onClick={() => setSelected(CHANNEL)}>
+          <span className="tfeed__pic"><TeamAvatar name={team.name} pic={team.avatar} size={28} /></span>
+          <div className="row__main">
+            <div className="row__line">
+              <span className="trow__title">{t('teams.feed.channel')}</span>
+              {unread(chanKey, lastPost?.created) && <span className="trow__dot" title={t('feed.unread')} />}
+              {lastPost && <span className="row__time">{when(lastPost.created)}</span>}
+            </div>
+            <div className="row__line">
+              <span className="trow__last">{lastPost ? `${poster}${lang === 'zh' ? '：' : ': '}${firstLine(lastPost.body)}` : t('teams.feed.channelNone')}</span>
+            </div>
+          </div>
+        </div>
+        <div className="tfeed__head">{t('teams.feed.pairs')}</div>
+        {pairs.map((th) => (
+          <ThreadRow key={th.key} th={th} selected={selected === th.key} unread={unread(th.key, th.last_at)} onSelect={() => setSelected(th.key)} />
+        ))}
+        {threads && pairs.length === 0 && <div className="tfeed__none">{t('teams.feed.noPairs')}</div>}
+        {elsewhere && <div className="tp__local">{t('teams.activity.local')}</div>}
+      </div>
+      <aside className="convo">
+        {current ? (
+          <ThreadPane key={current.key} th={current} onCompose={onCompose} act={act} onSaved={load} />
+        ) : (
+          <TeamChannel team={team} posts={posts} loaded={!!activity} onFeedPick={onFeedPick} onPosted={load} />
+        )}
+      </aside>
+    </div>
   )
 }
 
@@ -2762,7 +2898,7 @@ function TeamAboutForm({ team, onSaved, onPicture }: { team: Team; onSaved: () =
 type TeamTab = 'activity' | 'members' | 'about'
 
 /** A team's own page: what went on in it, who is in it, and what it is for. */
-function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: { id: string; onBack: () => void; onCompose: (to: string) => void; onOpenPage: (id: string) => void; onFeedPick: (dispatchId: string) => void; onChanged: () => void }) {
+function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: { id: string; onBack: () => void; onCompose: (to?: string) => void; onOpenPage: (id: string) => void; onFeedPick: (dispatchId: string) => void; onChanged: () => void }) {
   const lang = useLang()
   const [view, setView] = useState<TeamsView | null>(null)
   const [tab, setTab] = useState<TeamTab>('activity')
@@ -2873,7 +3009,7 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
             ))}
           </div>
           {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
-          {tab === 'activity' && <TeamActivityView team={team} onFeedPick={onFeedPick} />}
+          {tab === 'activity' && <TeamFeed key={team.id} team={team} onCompose={onCompose} onFeedPick={onFeedPick} />}
           {tab === 'members' && (
             <div className="tp__body">
               <div className="card">
@@ -3892,6 +4028,13 @@ export function App() {
   const [folded, toggleFolded] = useKeptSet('dispatch.side.folded')
   const teamsFolded = folded.has('teams')
   const [teamId, setTeamId] = useState<string | null>(null)
+  // a team with something new since its page was last open here; a team seen for the first time
+  // starts with what it has, and the open one is seen as things come in
+  const [seen, markSeen] = useSeen()
+  useEffect(() => {
+    markSeen(sideTeams.filter((tm) => !seen[`team:${tm.id}`] || (screen === 'team' && teamId === tm.id)).map((tm): [string, string] => [`team:${tm.id}`, tm.last ?? '0']))
+  }, [sideTeams, screen, teamId, seen, markSeen])
+  const teamNew = (tm: TeamItem) => !!tm.last && !!seen[`team:${tm.id}`] && tm.last > seen[`team:${tm.id}`]
   const [pick, setPick] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [welcome, setWelcome] = useState(false)
@@ -4002,7 +4145,7 @@ export function App() {
             <button key={tm.id} className="nav nav--sub" data-active={(screen === 'team' && teamId === tm.id) || undefined} title={tm.name} onClick={() => openTeam(tm.id)}>
               <TeamAvatar name={tm.name} pic={tm.avatar} size={16} />
               <span className="nav__label">{tm.name}</span>
-              <span className="nav__n">{tm.n}</span>
+              {teamNew(tm) ? <span className="nav__dot" title={t('feed.unread')} /> : <span className="nav__n">{tm.n}</span>}
             </button>
           ))}
         </div>
