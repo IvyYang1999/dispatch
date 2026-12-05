@@ -155,10 +155,16 @@ impl Mates {
 }
 
 /// A team member as a session, when this machine knows it now: among the recent sessions here
-/// and on paired machines, else (one of this machine's) from its files.
+/// and on paired machines, else (one of this machine's) from its files. A key put in from
+/// another machine than the one listing the session now still finds it (`teams::same`): a
+/// Grok bot is listed once, by whichever machine reaches it.
 pub(crate) fn member_session(key: &str, all: &[Session]) -> Option<Session> {
     let (host, id) = crate::teams::parts(key);
-    all.iter().find(|s| crate::teams::key_of(s) == key).cloned().or_else(|| if host.is_none() { discover::lookup_files(id) } else { None })
+    all.iter()
+        .find(|s| crate::teams::key_of(s) == key)
+        .or_else(|| all.iter().find(|s| crate::teams::same(&crate::teams::key_of(s), key)))
+        .cloned()
+        .or_else(|| if host.is_none() { discover::lookup_files(id) } else { None })
 }
 
 /// The surest way to write to a session: its address-book name when it has one, else its id,
@@ -202,7 +208,7 @@ fn teams_with(book: &crate::teams::Book, me: &str, all: &[Session], view: &crate
     book.of(me)
         .iter()
         .map(|t| {
-            let mut v = json!({ "name": t.name, "members": t.members.iter().filter(|m| m.key != me).map(&mate).collect::<Vec<_>>() });
+            let mut v = json!({ "name": t.name, "members": crate::teams::distinct(&t.members).into_iter().filter(|m| !crate::teams::same(&m.key, me)).map(&mate).collect::<Vec<_>>() });
             if !t.about.is_empty() {
                 v["about"] = json!(t.about);
             }
@@ -237,6 +243,7 @@ pub fn teams() -> Value {
             (None, Some(_), None) => "unpaired",
         };
         let name = found.as_ref().map(|s| s.display_name()).unwrap_or_else(|| m.name.clone());
+        let cloud = found.as_ref().is_some_and(|s| s.harness == crate::model::Harness::Grok);
         let session = found.map(|s| {
             let mut v = session_json_with(&s, hook_on, &view);
             v["group"] = json!(filing.group_of(&s));
@@ -249,9 +256,10 @@ pub fn teams() -> Value {
             }
             v
         });
-        json!({ "key": m.key, "name": name, "state": state, "machine": peer.map(|p| p.name.clone()), "session": session })
+        let machine = if cloud { None } else { peer.map(|p| p.name.clone()) };
+        json!({ "key": m.key, "name": name, "state": state, "machine": machine, "session": session })
     };
-    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": crate::teams::distinct(&t.members).into_iter().map(&member).collect::<Vec<_>>() })).collect();
     // which repository a session works in: read here for this machine's, as told for another's
     let repo = |s: &Session| match &s.host {
         None => s.cwd.as_deref().and_then(crate::repo::digest),
@@ -262,7 +270,7 @@ pub fn teams() -> Value {
     let conflicts: Vec<Value> = crate::teams::conflicts()
         .iter()
         .map(|c| {
-            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": t.members.iter().map(&member).collect::<Vec<_>>() })).collect();
+            let theirs: Vec<Value> = c.theirs.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": crate::teams::distinct(&t.members).into_iter().map(&member).collect::<Vec<_>>() })).collect();
             json!({ "peer": c.peer, "machine": peers.iter().find(|p| p.id == c.peer).map(|p| p.name.clone()).unwrap_or_else(|| c.peer.clone()), "at": c.at, "mine_updated": book.updated, "theirs_updated": c.theirs.updated, "theirs": theirs })
         })
         .collect();
@@ -273,8 +281,8 @@ pub fn teams() -> Value {
             let team = p.team.as_deref().and_then(|id| book.team(id));
             let pic = crate::proposals::picture(&book, p).ok().flatten();
             json!({
-                "id": p.id, "at": p.at, "from": member(&p.from), "why": p.why,
-                "team": team.map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "brief": t.brief, "avatar": t.avatar, "n": t.members.len() })),
+                "id": p.id, "at": p.at, "from": member(&p.from), "why": p.why, "batch": p.batch,
+                "team": team.map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "brief": t.brief, "avatar": t.avatar, "n": crate::teams::distinct(&t.members).len() })),
                 "name": p.name, "add": p.add.iter().map(&member).collect::<Vec<_>>(), "remove": p.remove.iter().map(&member).collect::<Vec<_>>(),
                 "about": p.about, "brief": p.brief,
                 // the picture it gives the team (null: the team's own initial again)
@@ -339,16 +347,57 @@ pub struct TeamProposal {
     /// The team's picture: an emoji and a background color (`#rrggbb`); empty clears either.
     pub emoji: Option<String>,
     pub color: Option<String>,
+    /// An image for the picture: a PNG or JPEG file (`teams::image_file`); empty takes it away.
+    pub image: Option<String>,
     pub why: Option<String>,
 }
 
 /// The calling session proposes a team, or a change to one: it waits for the user in the app.
 pub fn propose_team(req: TeamProposal) -> Result<Value> {
-    let c = caller().ok_or_else(|| anyhow!("{}", crate::i18n::t("propose.unknown_caller")))?;
-    let from = crate::teams::Member { key: crate::teams::member_key(None, &c.id), name: c.name.clone() };
     let book = crate::teams::load();
+    let p = crate::proposals::propose(proposal_of(req, &calling_member()?, &book)?)?;
+    Ok(json!({ "proposal": proposal_json(&p, &book), "note": crate::i18n::t("propose.note") }))
+}
+
+/// The calling session proposes for several teams at once (`proposals::propose_all`): the user
+/// sees them together and answers team by team. `why` is for all of them, unless one says its own.
+pub fn propose_teams(reqs: Vec<TeamProposal>, why: Option<String>) -> Result<Value> {
+    let from = calling_member()?;
+    let book = crate::teams::load();
+    let mut list = vec![];
+    for mut req in reqs {
+        if req.why.as_deref().is_none_or(|w| w.trim().is_empty()) {
+            req.why = why.clone();
+        }
+        list.push(proposal_of(req, &from, &book)?);
+    }
+    let made = crate::proposals::propose_all(list)?;
+    Ok(json!({ "proposals": made.iter().map(|p| proposal_json(p, &book)).collect::<Vec<_>>(), "note": crate::i18n::t("propose.note") }))
+}
+
+/// A path as typed: `~/` is the home folder.
+fn home_path(path: &str) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
+fn calling_member() -> Result<crate::teams::Member> {
+    let c = caller().ok_or_else(|| anyhow!("{}", crate::i18n::t("propose.unknown_caller")))?;
+    Ok(crate::teams::Member { key: crate::teams::member_key(None, &c.id), name: c.name.clone() })
+}
+
+/// What a session asks, as a proposal from `from`: sessions found by what names them, the
+/// team by its name or id, an image read from its file.
+fn proposal_of(req: TeamProposal, from: &crate::teams::Member, book: &crate::teams::Book) -> Result<crate::proposals::Proposal> {
+    let image = match req.image.as_deref().map(str::trim) {
+        None => None,
+        Some("") => Some(String::new()),
+        Some(path) => Some(crate::teams::image_file(&home_path(path))?),
+    };
     let team = match req.team.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-        Some(q) => Some(crate::channel::pick(&book, Some(q), None)?.clone()),
+        Some(q) => Some(crate::channel::pick(book, Some(q), None)?.clone()),
         None => None,
     };
     let session_of = |q: &str| -> Result<crate::teams::Member> {
@@ -372,7 +421,7 @@ pub fn propose_team(req: TeamProposal) -> Result<Value> {
     for q in req.remove.iter().map(|q| q.trim()).filter(|q| !q.is_empty()) {
         let low = q.to_lowercase();
         let known = team.as_ref().and_then(|t| {
-            let hits: Vec<&crate::teams::Member> = t.members.iter().filter(|m| m.key == q || m.name.to_lowercase() == low || (low.len() >= 4 && crate::teams::parts(&m.key).1.starts_with(&low))).collect();
+            let hits: Vec<&crate::teams::Member> = crate::teams::distinct(&t.members).into_iter().filter(|m| m.key == q || m.name.to_lowercase() == low || (low.len() >= 4 && crate::teams::parts(&m.key).1.starts_with(&low))).collect();
             match hits.as_slice() {
                 [one] => Some((*one).clone()),
                 _ => None,
@@ -383,8 +432,8 @@ pub fn propose_team(req: TeamProposal) -> Result<Value> {
             None => session_of(q)?,
         });
     }
-    let p = crate::proposals::propose(crate::proposals::Proposal {
-        from,
+    Ok(crate::proposals::Proposal {
+        from: from.clone(),
         team: team.as_ref().map(|t| t.id.clone()),
         name: req.name.unwrap_or_default(),
         add,
@@ -393,10 +442,10 @@ pub fn propose_team(req: TeamProposal) -> Result<Value> {
         brief: req.brief,
         emoji: req.emoji,
         color: req.color,
+        image,
         why: req.why.unwrap_or_default(),
         ..Default::default()
-    })?;
-    Ok(json!({ "proposal": proposal_json(&p, &book), "note": crate::i18n::t("propose.note") }))
+    })
 }
 
 /// A proposal as a session reads it.

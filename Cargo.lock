@@ -1304,6 +1304,7 @@ version = "0.1.28"
 dependencies = [
  "anyhow",
  "dispatch-core",
+ "objc2",
  "semver",
  "serde",
  "serde_json",

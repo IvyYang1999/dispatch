@@ -497,7 +497,7 @@ mod tests {
         crate::teams::change(|book| book.create("Shop", vec![member(format!("|{a}")), member(format!("|{b}")), member(format!("mini|{c}"))])).unwrap();
         assert!(!needed(&store, a, &here(b)) && !needed(&store, b, &here(a)), "both directions");
         assert!(!needed(&store, a, &there(c)), "and a teammate on the other machine");
-        assert!(needed(&store, a, &here(c)), "the same id on this machine is not that teammate");
+        assert!(!needed(&store, a, &here(c)), "one session id is one session, whichever machine lists it (a Grok bot is listed by each)");
         assert!(needed(&store, a, &here("dddddddd-1111-4222-8333-444455556666")), "nor is anyone outside the team");
         assert!(needed(&store, "someone", &here(b)), "nor a sender Dispatch cannot recognize");
         // it goes out saying nobody looked at it

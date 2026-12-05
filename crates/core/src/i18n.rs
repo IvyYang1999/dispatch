@@ -363,6 +363,10 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "propose.person" => ("「{q}」是用户本人，不是会话；团队成员只能是会话。", "\"{q}\" is the user, not a session; a team's members are sessions."),
         "propose.full" => ("已经有 {n} 个团队提议在等用户处理；请用户先在 Dispatch 的「团队」里处理它们，再提议。", "{n} team proposals already wait for the user; ask them to answer those under Teams in Dispatch before you propose another."),
         "propose.no_such" => ("没有这个提议：{id}", "No such proposal: {id}"),
+        "propose.batch_max" => ("一次最多提议 {n} 个团队。", "At most {n} teams in one proposal."),
+        "propose.twice" => ("「{team}」在这次提议里出现了两次；同一个团队的改动请写在一起。", "\"{team}\" comes twice in this proposal; put everything for one team together."),
+        "propose.image_kind" => ("团队图片要是 PNG 或 JPEG 文件：{path}", "A team's image is a PNG or JPEG file: {path}"),
+        "propose.image_large" => ("图片太大，缩小后也放不下（最多约 45 KB）：{path}", "The image is too large, even made smaller (about 45 KB at most): {path}"),
         "propose.answered" => ("这个提议已经不在等待了（{state}）。", "This proposal is no longer waiting ({state})."),
         "propose.note" => (
             "提议已交给用户：Dispatch 会通知用户，并在「团队」页列出它；用户接受之前什么都不会变。告诉用户去 Dispatch 的「团队」里看一下。结果见 dispatch_whoami 的 proposals；被接受后，团队也会出现在 teams 里。不要为同一件事重复提议：再提议会替换你上一个还在等的提议。",
@@ -370,6 +374,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         ),
         "propose.notify_new" => ("{name} 提议建团队「{team}」", "{name} proposes a team: {team}"),
         "propose.notify_change" => ("{name} 提议修改团队「{team}」", "{name} proposes a change to team {team}"),
+        "propose.notify_batch" => ("{name} 提议设置 {n} 个团队", "{name} proposes to set up {n} teams"),
         "propose.notify_body" => ("在 Dispatch 的「团队」里查看；你接受之前什么都不会变。", "See it under Teams in Dispatch; nothing changes until you accept it."),
         "channel.no_teams" => ("还没有团队；在 Dispatch App 的「团队」里建一个。", "There are no teams yet; make one under Teams in the Dispatch app."),
         "channel.which_team" => ("要发到哪个团队？可选：{teams}", "Which team? One of: {teams}"),

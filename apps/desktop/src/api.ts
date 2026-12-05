@@ -443,6 +443,8 @@ export interface TeamProposal {
   from: TeamMember
   /** In its own words: why. */
   why: string
+  /** Proposed together with others, for several teams at once: the same on each. */
+  batch?: string | null
   team: { id: string; name: string; about: string; brief: string; avatar?: TeamPicture | null; n: number } | null
   /** A new team's name, or a new name for `team` (empty: unchanged). */
   name: string
@@ -487,6 +489,9 @@ export interface PostResult {
 }
 /** The key a session goes into a team under. */
 export const memberKey = (s: Session) => `${s.host?.id ?? ''}|${s.id.toLowerCase()}`
+/** The session a member key names, whichever machine it was put in from: a Grok bot is one
+ *  bot in the cloud, though each machine signed in to Grok Bot lists it. */
+export const memberId = (key: string) => key.slice(key.indexOf('|') + 1).toLowerCase()
 
 export interface OpenResult {
   kind: 'url' | 'command' | 'app' | 'note'
@@ -578,6 +583,8 @@ export const api = {
   teamRename: (id: string, name: string) => invoke<void>('team_rename', { id, name }),
   teamDescribe: (id: string, about: string, brief: string) => invoke<void>('team_describe', { id, about, brief }),
   teamPicture: (id: string, picture: TeamPicture) => invoke<void>('team_picture', { id, picture }),
+  /** The system's emoji panel: what is picked goes into the focused field. */
+  emojiPalette: () => invoke<void>('emoji_palette'),
   teamActivity: (team: string, limit?: number) => invoke<TeamActivity>('team_activity', { team, limit: limit ?? null }),
   teamDelete: (id: string) => invoke<void>('team_delete', { id }),
   teamAdd: (id: string, member: { key: string; name: string }) => invoke<void>('team_add', { id, member }),

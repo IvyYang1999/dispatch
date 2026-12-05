@@ -24,3 +24,6 @@ anyhow = "1"
 semver = "1"
 tempfile = "3"
 dispatch-core = { path = "../../../crates/core" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

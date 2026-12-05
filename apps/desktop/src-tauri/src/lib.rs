@@ -303,9 +303,9 @@ async fn sessions(running_only: bool) -> Result<Value, String> {
         // for the mark on Teams: two machines' teams changed apart, waiting for the user
         v["team_conflicts"] = json!(dispatch_core::teams::conflicts().len());
         // for the count on Teams: what sessions proposed, waiting for the user
-        v["team_proposals"] = json!(dispatch_core::proposals::pending().len());
+        v["team_proposals"] = json!(dispatch_core::proposals::cards(&dispatch_core::proposals::pending()));
         // for the sidebar: each team, to open its page
-        v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": t.members.len(), "avatar": t.avatar })).collect::<Vec<_>>());
+        v["teams"] = json!(dispatch_core::teams::load().teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "n": dispatch_core::teams::distinct(&t.members).len(), "avatar": t.avatar })).collect::<Vec<_>>());
         Ok(v)
     })
     .await
@@ -1118,6 +1118,24 @@ async fn team_picture(app: AppHandle, id: String, picture: dispatch_core::teams:
     r
 }
 
+/// Open the system's emoji panel (macOS: Edit → Emoji & Symbols). What is picked there goes
+/// into the field that has the focus: the team picture's emoji.
+#[tauri::command]
+fn emoji_palette(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    let _ = app.run_on_main_thread(|| {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        // SAFETY: on the main thread, as AppKit wants, while the app (and so NSApp) runs
+        unsafe {
+            let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let _: () = msg_send![ns_app, orderFrontCharacterPalette: std::ptr::null_mut::<AnyObject>()];
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+}
+
 /// What went on in a team that this machine holds: its channel posts and what its members
 /// wrote one another, oldest first.
 #[tauri::command]
@@ -1648,8 +1666,17 @@ fn proposal_notice(app: &AppHandle) {
         return;
     }
     let book = dispatch_core::teams::load();
+    // several teams proposed at once say so once
+    let mut said: Vec<&str> = vec![];
     for p in fresh {
+        let card = dispatch_core::proposals::card(p);
+        if said.contains(&card) {
+            continue;
+        }
+        said.push(card);
+        let n = waiting.iter().filter(|x| dispatch_core::proposals::card(x) == card).count();
         let title = match p.team.as_deref().and_then(|id| book.team(id)) {
+            _ if n > 1 => t("propose.notify_batch").replace("{n}", &n.to_string()),
             Some(team) => t("propose.notify_change").replace("{team}", &team.name),
             None => t("propose.notify_new").replace("{team}", &p.name),
         };
@@ -1973,7 +2000,7 @@ pub fn run() {
         .manage(Updates::default())
         .manage(cli_sync::State::default())
         .invoke_handler(tauri::generate_handler![
-            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_picture, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
+            sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_picture, emoji_palette, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
             peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, share_set

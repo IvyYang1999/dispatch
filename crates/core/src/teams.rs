@@ -2,7 +2,10 @@
 //!
 //! A team is a name and its members. A member is a session, on this machine or on a paired
 //! one (`<machine>|<session id>`, the machine empty for this one), and nothing else: there is
-//! no role a session holds for a while and hands on. When a session is gone its member stays
+//! no role a session holds for a while and hands on. The session id says which session it is
+//! (`same`): the machine is where it was reached from when it was put in. A Grok bot lives in
+//! the cloud and every machine signed in to Grok Bot lists it, so it may be put in from each;
+//! it is one member all the same (`distinct`). When a session is gone its member stays
 //! in the list, shown as gone, until the user takes it out or puts another session in.
 //!
 //! What being in a team means:
@@ -138,6 +141,58 @@ impl Picture {
     }
 }
 
+/// A team's image from a PNG or JPEG file, as a picture keeps it: a data URL of at most
+/// `IMAGE_MAX` characters. One too large, or in another format the system reads (a GIF, a
+/// HEIC), is made a small PNG first where the system can (macOS: `sips`). For a session's
+/// proposal: the app scales what the user picks itself.
+pub fn image_file(path: &std::path::Path) -> Result<String> {
+    use base64::Engine;
+    let shown = path.display().to_string();
+    let url = |bytes: &[u8]| -> Option<String> {
+        let kind = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "jpeg"
+        } else {
+            return None;
+        };
+        Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    };
+    let bytes = std::fs::read(path).map_err(|e| anyhow!("{shown}: {e}"))?;
+    let first = url(&bytes);
+    if let Some(u) = first.as_ref().filter(|u| u.len() <= IMAGE_MAX) {
+        return Ok(u.clone());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::env::temp_dir().join(format!("dispatch-team-image-{}.png", uuid::Uuid::new_v4().simple()));
+        for side in ["256", "160", "128", "96"] {
+            let done = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "png", "-Z", side])
+                .arg(path)
+                .arg("--out")
+                .arg(&out)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            let made = if done { std::fs::read(&out).ok().and_then(|b| url(&b)) } else { None };
+            if let Some(u) = made.filter(|u| u.len() <= IMAGE_MAX) {
+                let _ = std::fs::remove_file(&out);
+                return Ok(u);
+            }
+            if !done {
+                break;
+            }
+        }
+        let _ = std::fs::remove_file(&out);
+    }
+    match first {
+        Some(_) => Err(anyhow!("{}", crate::i18n::t("propose.image_large").replace("{path}", &shown))),
+        None => Err(anyhow!("{}", crate::i18n::t("propose.image_kind").replace("{path}", &shown))),
+    }
+}
+
 /// A team has at most this many members, and a name at most this long.
 pub const MEMBERS_MAX: usize = 50;
 pub const NAME_MAX: usize = 60;
@@ -160,6 +215,24 @@ pub fn parts(key: &str) -> (Option<&str>, &str) {
         Some((host, id)) => (Some(host).filter(|h| !h.is_empty()), id),
         None => (None, key),
     }
+}
+
+/// Whether two member keys name one session. A session id names one session wherever it is
+/// listed: a Grok bot lives in the cloud, so every machine signed in to Grok Bot lists it, and
+/// it may have been put in from either. The machine in a key is where it was reached from.
+pub fn same(a: &str, b: &str) -> bool {
+    parts(a).1.eq_ignore_ascii_case(parts(b).1)
+}
+
+/// A team's members, each session once: the first of the keys that name it.
+pub fn distinct(members: &[Member]) -> Vec<&Member> {
+    let mut out: Vec<&Member> = vec![];
+    for m in members {
+        if !out.iter().any(|x| same(&x.key, &m.key)) {
+            out.push(m);
+        }
+    }
+    out
 }
 
 fn clean_key(key: &str) -> Result<String> {
@@ -185,20 +258,20 @@ impl Book {
 
     /// The teams this member is in.
     pub fn of(&self, key: &str) -> Vec<&Team> {
-        self.teams.iter().filter(|t| t.members.iter().any(|m| m.key == key)).collect()
+        self.teams.iter().filter(|t| t.members.iter().any(|m| same(&m.key, key))).collect()
     }
 
     /// Whether two different members are in one team.
     pub fn together(&self, a: &str, b: &str) -> bool {
-        a != b && self.teams.iter().any(|t| t.members.iter().any(|m| m.key == a) && t.members.iter().any(|m| m.key == b))
+        !same(a, b) && self.teams.iter().any(|t| t.members.iter().any(|m| same(&m.key, a)) && t.members.iter().any(|m| same(&m.key, b)))
     }
 
     /// The names of the teams two different members are both in.
     pub fn shared(&self, a: &str, b: &str) -> Vec<String> {
-        if a == b {
+        if same(a, b) {
             return vec![];
         }
-        self.teams.iter().filter(|t| t.members.iter().any(|m| m.key == a) && t.members.iter().any(|m| m.key == b)).map(|t| t.name.clone()).collect()
+        self.teams.iter().filter(|t| t.members.iter().any(|m| same(&m.key, a)) && t.members.iter().any(|m| same(&m.key, b))).map(|t| t.name.clone()).collect()
     }
 
     /// A new team of at least two members. Returns its id.
@@ -207,7 +280,7 @@ impl Book {
         let mut list: Vec<Member> = vec![];
         for m in members {
             let key = clean_key(&m.key)?;
-            if !list.iter().any(|x| x.key == key) {
+            if !list.iter().any(|x| same(&x.key, &key)) {
                 list.push(Member { key, name: m.name.trim().to_string() });
             }
         }
@@ -262,7 +335,7 @@ impl Book {
     pub fn add(&mut self, id: &str, member: Member) -> Result<()> {
         let key = clean_key(&member.key)?;
         let team = self.team_mut(id)?;
-        if team.members.iter().any(|m| m.key == key) {
+        if team.members.iter().any(|m| same(&m.key, &key)) {
             return Ok(());
         }
         if team.members.len() >= MEMBERS_MAX {
@@ -276,7 +349,8 @@ impl Book {
     /// only they undo it.
     pub fn remove(&mut self, id: &str, key: &str) -> Result<()> {
         let key = clean_key(key)?;
-        self.team_mut(id)?.members.retain(|m| m.key != key);
+        // every key that names it: one put in from each machine
+        self.team_mut(id)?.members.retain(|m| !same(&m.key, &key));
         Ok(())
     }
 
@@ -632,7 +706,7 @@ mod tests {
         assert_eq!(book.team(&id).unwrap().members.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["|a", "mini|b"]);
         assert!(book.together("|a", "mini|b") && book.together("mini|b", "|a"), "both directions");
         assert!(!book.together("|a", "|a"), "a session is not its own teammate");
-        assert!(!book.together("|a", "|b"), "the same id on this machine is another session");
+        assert!(book.together("|a", "|b"), "a session id names one session, whichever machine lists it");
         assert!(!book.together("|a", "|c"));
         // a second team: each pair is together only where both are members
         let other = book.create("Docs", vec![member("|a"), member("|c")]).unwrap();
@@ -650,6 +724,57 @@ mod tests {
         assert!(book.rename(&id, "").is_err() && book.rename("t-none", "x").is_err());
         book.delete(&other).unwrap();
         assert!(!book.together("|a", "|c") && book.delete(&other).is_err());
+    }
+
+    /// A Grok bot lives in the cloud: each machine signed in to Grok Bot lists it, by one id, and
+    /// it may have been put in from each. It is one member.
+    #[test]
+    fn a_bot_put_in_from_two_machines_is_one_member() {
+        let bot = "524fe60f-0010-4e9f-bfc1-1936ea44b486";
+        let mut book = Book::default();
+        assert!(book.create("Pair", vec![member(&format!("|{bot}")), member(&format!("mini|{bot}"))]).is_err(), "two keys of one bot are not two members");
+        let id = book.create("Shop", vec![member("|a"), member(&format!("|{bot}"))]).unwrap();
+        book.add(&id, member(&format!("mini|{}", bot.to_uppercase()))).unwrap();
+        assert_eq!(book.team(&id).unwrap().members.len(), 2, "added from the other machine: already in");
+        // a book made before this knew: both keys stay as the user left them, and count once
+        book.teams[0].members.push(member(&format!("mini|{bot}")));
+        let team = book.team(&id).unwrap();
+        assert_eq!(distinct(&team.members).iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["|a".to_string(), format!("|{bot}")]);
+        assert!(book.together("|a", &format!("mini|{bot}")) && book.together(&format!("other|{bot}"), "|a"), "whichever machine reaches it");
+        assert!(!book.together(&format!("|{bot}"), &format!("mini|{bot}")), "not its own teammate");
+        assert_eq!(book.of(&format!("mini|{bot}")).len(), 1);
+        // taken out: every key that names it
+        book.remove(&id, &format!("|{bot}")).unwrap();
+        assert_eq!(book.team(&id).unwrap().members.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["|a"]);
+    }
+
+    /// A session's proposal reads its image from a file: a PNG or JPEG as it is when small.
+    #[test]
+    fn an_image_file_becomes_a_small_data_url() {
+        let dir = std::env::temp_dir().join(format!("dispatch-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("logo.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n0000").unwrap();
+        assert_eq!(image_file(&png).unwrap(), "data:image/png;base64,iVBORw0KGgowMDAw");
+        let jpg = dir.join("logo.jpg");
+        std::fs::write(&jpg, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        assert!(image_file(&jpg).unwrap().starts_with("data:image/jpeg;base64,"));
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, "not a picture").unwrap();
+        assert!(image_file(&text).is_err());
+        assert!(image_file(&dir.join("missing.png")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One too large is made a small PNG (macOS: sips): the app's own icon, at 1024 px.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_large_image_file_is_made_small() {
+        let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/branding/icon-1024.png");
+        assert!(std::fs::metadata(&icon).unwrap().len() as usize * 4 / 3 > IMAGE_MAX, "too large as it is");
+        let url = image_file(&icon).unwrap();
+        assert!(url.starts_with("data:image/png;base64,") && url.len() <= IMAGE_MAX);
+        assert!(Picture { image: Some(url), ..Default::default() }.clean().unwrap().is_some());
     }
 
     #[test]

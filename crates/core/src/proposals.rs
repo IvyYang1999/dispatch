@@ -7,9 +7,13 @@
 //! window that says what it grants; they may decline it too. A session proposes only when its
 //! user asked it to (the skill and the tool say so).
 //!
-//! At most `PENDING_MAX` proposals wait at a time, one per session (a new one replaces that
-//! session's earlier one), and one not answered within `PENDING_HOURS` lapses. A session reads
-//! what became of its own with its teams (`ops::whoami`).
+//! A session asked to set up several teams proposes them together (`propose_all`): one
+//! proposal per team, sharing a `batch`, which the user sees as one and answers team by team.
+//!
+//! At most `PENDING_MAX` proposals (a batch counts as one) wait at a time, one per session (a
+//! new one replaces that session's earlier one, the whole batch), and one not answered within
+//! `PENDING_HOURS` lapses. A session reads what became of its own with its teams
+//! (`ops::whoami`).
 //!
 //! Kept in `team-proposals.json` in the store folder, on the machine where the proposing session
 //! runs. Proposals stay on that machine; the teams they make go to paired machines as any team
@@ -21,8 +25,10 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// At most this many proposals wait for the user at a time.
+/// At most this many proposals wait for the user at a time (a batch counts as one).
 pub const PENDING_MAX: usize = 3;
+/// At most this many teams in one batch.
+pub const BATCH_MAX: usize = 20;
 /// A proposal nobody answered in this long lapses.
 pub const PENDING_HOURS: i64 = 24;
 /// An answered proposal is kept this long, for its session to read what became of it.
@@ -63,6 +69,13 @@ pub struct Proposal {
     /// A new background color (`#rrggbb`) for the team's picture; none: unchanged, empty: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// A new image for the team's picture: a small PNG or JPEG data URL (`teams::IMAGE_MAX`);
+    /// none: unchanged, empty: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The proposals a session made at once, one per team, share it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
     /// Why, in the session's words, for the user to read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub why: String,
@@ -150,16 +163,16 @@ fn one_line(text: &str, max: usize) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
-/// The picture a proposal gives its team: the team's own (none for a new team) with the emoji
-/// and the color it proposes. A session gives no image, and an image would hide the emoji, so a
-/// proposed picture has none. None when the proposal leaves the picture alone; `Some(None)` when
-/// it takes it away.
+/// The picture a proposal gives its team: the team's own (none for a new team) with the emoji,
+/// the color and the image it proposes. An image hides the emoji, so a proposal that gives an
+/// emoji or a color and no image takes the team's image away: what it proposes is what shows.
+/// None when the proposal leaves the picture alone; `Some(None)` when it takes it away.
 pub fn picture(book: &Book, p: &Proposal) -> Result<Option<Option<Picture>>> {
-    if p.emoji.is_none() && p.color.is_none() {
+    if p.emoji.is_none() && p.color.is_none() && p.image.is_none() {
         return Ok(None);
     }
     let was = p.team.as_ref().and_then(|id| book.team(id)).and_then(|t| t.avatar.clone()).unwrap_or_default();
-    let next = Picture { emoji: p.emoji.clone().or(was.emoji), color: p.color.clone().or(was.color), image: None };
+    let next = Picture { emoji: p.emoji.clone().or(was.emoji), color: p.color.clone().or(was.color), image: p.image.clone() };
     Ok(Some(next.clean()?))
 }
 
@@ -177,6 +190,7 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
     }
     p.emoji = p.emoji.map(|e| e.trim().to_string());
     p.color = p.color.map(|c| c.trim().to_lowercase());
+    p.image = p.image.map(|i| i.trim().to_string());
     let pictured = picture(book, &p)?;
     let mut add: Vec<Member> = vec![];
     for m in std::mem::take(&mut p.add) {
@@ -202,23 +216,24 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
             if pictured == Some(None) {
                 p.emoji = None;
                 p.color = None;
+                p.image = None;
             }
         }
         Some(id) => {
             let team = book.team(id).ok_or_else(|| anyhow!("{}", t("propose.no_team")))?;
-            let has = |k: &str| team.members.iter().any(|m| m.key == k);
+            let has = |k: &str| team.members.iter().any(|m| crate::teams::same(&m.key, k));
             p.add.retain(|m| !has(&m.key));
             let mut remove: Vec<Member> = vec![];
             for m in std::mem::take(&mut p.remove) {
                 if !has(&m.key) {
                     return Err(anyhow!("{}", t("propose.not_member").replace("{name}", &m.name).replace("{team}", &team.name)));
                 }
-                if !remove.iter().any(|x| x.key == m.key) {
+                if !remove.iter().any(|x| crate::teams::same(&x.key, &m.key)) {
                     remove.push(m);
                 }
             }
             p.remove = remove;
-            let left = team.members.len() + p.add.len() - p.remove.len();
+            let left = (crate::teams::distinct(&team.members).len() + p.add.len()).saturating_sub(p.remove.len());
             if left == 0 {
                 return Err(anyhow!("{}", t("propose.empty_team")));
             }
@@ -237,8 +252,9 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
             if pictured.is_some_and(|x| x == team.avatar) {
                 p.emoji = None;
                 p.color = None;
+                p.image = None;
             }
-            if p.name.is_empty() && p.add.is_empty() && p.remove.is_empty() && p.about.is_none() && p.brief.is_none() && p.emoji.is_none() && p.color.is_none() {
+            if p.name.is_empty() && p.add.is_empty() && p.remove.is_empty() && p.about.is_none() && p.brief.is_none() && p.emoji.is_none() && p.color.is_none() && p.image.is_none() {
                 return Err(anyhow!("{}", t("propose.nothing")));
             }
         }
@@ -246,36 +262,76 @@ fn checked(book: &Book, mut p: Proposal) -> Result<Proposal> {
     Ok(p)
 }
 
-/// Put a checked proposal on the list: it replaces its session's waiting one, and is turned
-/// away when `PENDING_MAX` others wait already.
-fn admit(list: &mut Vec<Proposal>, p: Proposal, now: i64) -> Result<Proposal> {
-    let others = list.iter().filter(|x| x.pending() && x.from.key != p.from.key).count();
-    if others >= PENDING_MAX {
-        return Err(anyhow!("{}", t("propose.full").replace("{n}", &others.to_string())));
+/// What the user sees as one: a proposal, or the batch it is in.
+pub fn card(p: &Proposal) -> &str {
+    p.batch.as_deref().unwrap_or(&p.id)
+}
+
+/// How many cards these proposals make.
+pub fn cards(list: &[Proposal]) -> usize {
+    list.iter().map(card).collect::<std::collections::BTreeSet<_>>().len()
+}
+
+/// Put checked proposals, all from one session, on the list: they replace that session's
+/// waiting ones, and are turned away when `PENDING_MAX` others wait already.
+fn admit(list: &mut Vec<Proposal>, ps: Vec<Proposal>, now: i64) -> Result<Vec<Proposal>> {
+    let Some(from) = ps.first().map(|p| p.from.key.clone()) else { return Ok(ps) };
+    let others: std::collections::BTreeSet<&str> = list.iter().filter(|x| x.pending() && x.from.key != from).map(card).collect();
+    if others.len() >= PENDING_MAX {
+        return Err(anyhow!("{}", t("propose.full").replace("{n}", &others.len().to_string())));
     }
-    for x in list.iter_mut().filter(|x| x.pending() && x.from.key == p.from.key) {
+    for x in list.iter_mut().filter(|x| x.pending() && x.from.key == from) {
         x.state = "replaced".into();
         x.decided = now;
     }
-    list.push(p.clone());
-    Ok(p)
+    list.extend(ps.iter().cloned());
+    Ok(ps)
 }
 
 /// A session proposes a team, or a change to one, for the user to accept or decline in the
 /// app. `p.from` is the session; `p.team`, `p.name`, `p.add`, `p.remove`, `p.about`, `p.brief`,
-/// `p.emoji`, `p.color` and `p.why` say what it proposes. Returns the proposal as it waits.
-pub fn propose(mut p: Proposal) -> Result<Proposal> {
-    if p.from.key.is_empty() {
+/// `p.emoji`, `p.color`, `p.image` and `p.why` say what it proposes. Returns the proposal as it
+/// waits.
+pub fn propose(p: Proposal) -> Result<Proposal> {
+    Ok(propose_all(vec![p])?.remove(0))
+}
+
+/// A session proposes for several teams at once (new ones among them), each team once: one
+/// proposal each, in one batch, which the user answers team by team. All or none wait: one
+/// that does not hold up turns the batch away, saying which.
+pub fn propose_all(ps: Vec<Proposal>) -> Result<Vec<Proposal>> {
+    if ps.is_empty() {
+        return Err(anyhow!("{}", t("propose.nothing")));
+    }
+    if ps.len() > BATCH_MAX {
+        return Err(anyhow!("{}", t("propose.batch_max").replace("{n}", &BATCH_MAX.to_string())));
+    }
+    let from = ps[0].from.key.clone();
+    if from.is_empty() || ps.iter().any(|p| p.from.key != from) {
         return Err(anyhow!("{}", t("propose.unknown_caller")));
     }
     let now = crate::model::now_ms();
-    p.id = format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    p.at = now;
-    p.state = "pending".into();
-    p.decided = 0;
-    p.made = None;
-    let p = checked(&crate::teams::load(), p)?;
-    change(|list| admit(list, p, now))
+    let batch = (ps.len() > 1).then(|| format!("b-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+    let book = crate::teams::load();
+    let mut out: Vec<Proposal> = vec![];
+    for mut p in ps {
+        p.id = format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        p.at = now;
+        p.state = "pending".into();
+        p.decided = 0;
+        p.made = None;
+        p.batch = batch.clone();
+        let label = match p.team.as_deref().and_then(|id| book.team(id)) {
+            Some(team) => team.name.clone(),
+            None => p.name.trim().to_string(),
+        };
+        let p = checked(&book, p).map_err(|e| if batch.is_some() { anyhow!("「{label}」: {e}") } else { e })?;
+        if p.team.is_some() && out.iter().any(|x| x.team == p.team) {
+            return Err(anyhow!("{}", t("propose.twice").replace("{team}", &label)));
+        }
+        out.push(p);
+    }
+    change(|list| admit(list, out, now))
 }
 
 /// Make the change a proposal asks for in `book`. Returns the team it made or changed.
@@ -402,13 +458,49 @@ mod tests {
     fn at_most_three_wait_and_a_new_one_replaces_the_same_sessions() {
         let mut list = vec![];
         for (i, who) in ["a", "b", "c"].iter().enumerate() {
-            admit(&mut list, Proposal { id: format!("p{i}"), ..new_team(who, "T", &["a", "b"]) }, 10).unwrap();
+            admit(&mut list, vec![Proposal { id: format!("p{i}"), ..new_team(who, "T", &["a", "b"]) }], 10).unwrap();
         }
-        assert!(admit(&mut list, Proposal { id: "p3".into(), ..new_team("d", "T", &["a", "b"]) }, 11).is_err(), "three wait already");
-        let p = admit(&mut list, Proposal { id: "p4".into(), ..new_team("a", "U", &["a", "b"]) }, 12).unwrap();
+        assert!(admit(&mut list, vec![Proposal { id: "p3".into(), ..new_team("d", "T", &["a", "b"]) }], 11).is_err(), "three wait already");
+        let p = admit(&mut list, vec![Proposal { id: "p4".into(), ..new_team("a", "U", &["a", "b"]) }], 12).unwrap().remove(0);
         assert_eq!(p.id, "p4", "a's own waiting one does not count against it");
         assert_eq!(list.iter().find(|p| p.id == "p0").unwrap().state, "replaced");
         assert_eq!(list.iter().filter(|p| p.pending()).count(), 3);
+    }
+
+    /// Several teams proposed at once wait as one: they count once against the limit, and the
+    /// session's next proposal replaces all of them.
+    #[test]
+    fn a_batch_counts_once_and_is_replaced_whole() {
+        let mut list = vec![];
+        let item = |id: &str, from: &str| Proposal { id: id.into(), batch: Some("b-1".into()), ..new_team(from, id, &["a", "b"]) };
+        admit(&mut list, vec![item("x1", "a"), item("x2", "a"), item("x3", "a")], 10).unwrap();
+        admit(&mut list, vec![Proposal { id: "y".into(), ..new_team("b", "Y", &["a", "b"]) }], 10).unwrap();
+        assert_eq!(cards(&list.iter().filter(|p| p.pending()).cloned().collect::<Vec<_>>()), 2);
+        admit(&mut list, vec![Proposal { id: "z".into(), ..new_team("c", "Z", &["a", "b"]) }], 10).unwrap();
+        assert!(admit(&mut list, vec![Proposal { id: "w".into(), ..new_team("d", "W", &["a", "b"]) }], 11).is_err(), "three cards wait");
+        admit(&mut list, vec![Proposal { id: "x9".into(), ..new_team("a", "X", &["a", "b"]) }], 12).unwrap();
+        assert!(["x1", "x2", "x3"].iter().all(|id| list.iter().find(|p| p.id == *id).unwrap().state == "replaced"), "the whole batch");
+    }
+
+    /// A proposed image is what shows; an emoji or a color proposed without one goes back to the
+    /// emoji, as before.
+    #[test]
+    fn a_proposal_gives_an_image_or_goes_back_to_the_emoji() {
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        let mut b = book();
+        b.teams[0].avatar = Some(Picture { emoji: Some("🚀".into()), color: None, image: Some(png.into()) });
+        let change = |f: &dyn Fn(&mut Proposal)| {
+            let mut p = Proposal { from: m("a"), team: Some("t-shop".into()), state: "pending".into(), ..Default::default() };
+            f(&mut p);
+            checked(&b, p)
+        };
+        assert!(change(&|p| p.image = Some(png.into())).is_err(), "the same image changes nothing");
+        let p = change(&|p| p.image = Some("data:image/jpeg;base64,/9j/4AAQ".into())).unwrap();
+        assert_eq!(picture(&b, &p).unwrap().unwrap().unwrap().image.as_deref(), Some("data:image/jpeg;base64,/9j/4AAQ"));
+        let p = change(&|p| p.emoji = Some("🧪".into())).unwrap();
+        let pic = picture(&b, &p).unwrap().unwrap().unwrap();
+        assert_eq!((pic.emoji.as_deref(), pic.image), (Some("🧪"), None));
+        assert!(change(&|p| p.image = Some("data:image/svg+xml;base64,PHN2Zz4=".into())).is_err(), "a PNG or a JPEG");
     }
 
     #[test]

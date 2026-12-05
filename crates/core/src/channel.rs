@@ -85,8 +85,8 @@ struct Mate {
 }
 
 fn mates(team: &Team, all: &[Session], view: &crate::about::View) -> Vec<Mate> {
-    team.members
-        .iter()
+    crate::teams::distinct(&team.members)
+        .into_iter()
         .map(|m: &Member| {
             let session = crate::ops::member_session(&m.key, all);
             let name = session.as_ref().map(|s| s.display_name()).unwrap_or_else(|| m.name.clone());
@@ -258,7 +258,9 @@ fn sender(l: &store::Letter) -> String {
 pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
     let book = crate::teams::load();
     let team = book.team(team_id).ok_or_else(|| anyhow!("no such team: {team_id}"))?.clone();
-    let keys: std::collections::HashSet<&str> = team.members.iter().map(|m| m.key.as_str()).collect();
+    // a member by its session id, whichever machine it was put in from (`teams::same`)
+    let ids: std::collections::HashSet<String> = team.members.iter().map(|m| crate::teams::parts(&m.key).1.to_lowercase()).collect();
+    let member = |k: &str| ids.contains(&crate::teams::parts(k).1.to_lowercase());
     let from_key = |l: &store::Letter| crate::teams::member_key(l.from_host.as_deref(), &l.from);
     let to_key = |l: &store::Letter| crate::teams::member_key(l.to_host.as_deref(), &l.to);
     let mut letters: Vec<store::Letter> = store
@@ -269,7 +271,7 @@ pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
             Some(c) => c.team == team.id,
             None => {
                 let (a, b) = (from_key(l), to_key(l));
-                a != b && keys.contains(a.as_str()) && keys.contains(b.as_str())
+                !crate::teams::same(&a, &b) && member(&a) && member(&b)
             }
         })
         .collect();

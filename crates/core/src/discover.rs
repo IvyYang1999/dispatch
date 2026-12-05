@@ -422,11 +422,20 @@ pub fn local() -> Vec<Session> {
 
 /// The sessions here, then the sessions on every paired machine that answers (each marked
 /// with its host). Remote lists come from a 20-second cache and never block on a machine
-/// that just failed to answer.
+/// that just failed to answer. A Grok bot comes once (`once_per_bot`).
 pub fn sessions() -> Vec<Session> {
     let mut all = local();
     all.extend(crate::peer::remote_sessions());
+    once_per_bot(&mut all);
     all
+}
+
+/// A Grok bot lives in the cloud: every machine signed in to Grok Bot lists the same bot, by
+/// the same id. It is kept once, from the first list that has it (this machine's comes before
+/// the paired machines'), and reached through that machine: this one when it is signed in.
+pub fn once_per_bot(list: &mut Vec<Session>) {
+    let mut bots = std::collections::HashSet::new();
+    list.retain(|s| s.harness != Harness::Grok || bots.insert(s.id.to_lowercase()));
 }
 
 pub fn sessions_now() -> Vec<Session> {
@@ -641,6 +650,7 @@ pub fn anywhere(query: &str, only: Option<&crate::peer::PeerInfo>) -> Vec<Sessio
     all.extend(crate::peer::remote_find(query, only));
     let mut seen = std::collections::HashSet::new();
     all.retain(|s| seen.insert((s.host.as_ref().map(|h| h.id.clone()), s.id.to_lowercase())));
+    once_per_bot(&mut all);
     all
 }
 
@@ -760,6 +770,34 @@ mod tests {
 
     fn session(id: &str, name: Option<&str>, cwd: &str, title: &str) -> Session {
         Session { harness: Harness::Codex, id: id.into(), short_id: short_id(id), name: name.map(str::to_string), cwd: Some(cwd.into()), title: Some(title.into()), last_active: 1, running: false, desktop: false, host_session_id: None, status: None, transcript: None, host: None, project: None, app_name: None }
+    }
+
+    /// Every machine signed in to Grok Bot lists the same bots: each comes once, from the first
+    /// list that has it (this machine's), and nothing else is folded.
+    #[test]
+    fn a_bot_listed_by_two_machines_comes_once() {
+        let host = |s: Session, h: &str| Session { host: Some(crate::model::Host { id: h.into(), name: h.into() }), ..s };
+        let bot = |id: &str| Session { harness: Harness::Grok, ..session(id, Some("bot"), "/", "") };
+        let mut list = vec![
+            session("0199aaaa-1111-4222-8333-444455556666", Some("here"), "/a", ""),
+            bot("524fe60f-0010-4e9f-bfc1-1936ea44b486"),
+            host(session("0199aaaa-1111-4222-8333-444455556666", Some("there"), "/a", ""), "mini"),
+            host(bot("524FE60F-0010-4E9F-BFC1-1936EA44B486"), "mini"),
+            host(bot("6a0e1d22-0000-4000-8000-000000000001"), "mini"),
+            host(bot("6a0e1d22-0000-4000-8000-000000000001"), "air"),
+        ];
+        once_per_bot(&mut list);
+        let kept: Vec<(String, Option<String>)> = list.iter().map(|s| (s.id.to_lowercase(), s.host.as_ref().map(|h| h.id.clone()))).collect();
+        assert_eq!(
+            kept,
+            vec![
+                ("0199aaaa-1111-4222-8333-444455556666".to_string(), None),
+                ("524fe60f-0010-4e9f-bfc1-1936ea44b486".to_string(), None),
+                ("0199aaaa-1111-4222-8333-444455556666".to_string(), Some("mini".to_string())),
+                // signed in only elsewhere: reached through the first machine that lists it
+                ("6a0e1d22-0000-4000-8000-000000000001".to_string(), Some("mini".to_string())),
+            ]
+        );
     }
 
     /// Codex compresses the rollout of a thread left alone: it is still a thread, read the same.

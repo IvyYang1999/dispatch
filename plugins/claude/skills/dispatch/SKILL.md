@@ -160,11 +160,15 @@ the command refuses it.
   up or change a team, propose it with `dispatch_propose_team` (without MCP,
   `dispatch propose --name "<team>" -m me -m <session> --why "<line>"`; add
   `--team <team>` to change one): name, members, the introduction and brief
-  if they told you what the team is for, and a picture (`emoji` on a
-  background `color`) if they asked for one. Then tell them to accept it
-  under Teams in Dispatch; nothing changes until they do. Never propose a team
-  on your own, and do not propose the same thing twice: `dispatch_whoami`
-  shows what became of yours under `proposals`.
+  if they told you what the team is for, and a picture if they asked for one
+  (`emoji` on a background `color`, or `image`: the path of a PNG or JPEG
+  file, such as the product's logo). Asked to set up several teams, propose
+  them in one go (`changes` in `dispatch_propose_team`, or `dispatch propose
+  --batch <file.json>` with one object per team): the user answers them
+  together, team by team. Then tell them to accept it under Teams in
+  Dispatch; nothing changes until they do. Never propose a team on your own,
+  and do not propose the same thing twice: `dispatch_whoami` shows what
+  became of yours under `proposals`.
 - A channel post that does not mention you did not wake you: read it, act on
   it only if it bears on your work, and do not reply just to acknowledge it.
   To answer the whole team, post to the channel; `dispatch_reply` answers

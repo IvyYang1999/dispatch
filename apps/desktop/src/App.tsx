@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Group, type Kind, type Look, type MergeSuggestion, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -284,6 +284,15 @@ async function squareImage(file: File): Promise<string> {
 }
 
 const TEAM_EMOJI = ['🚀', '🛠️', '🧪', '📦', '🎨', '📊', '🌐', '🔍', '📝', '🧠', '🤝', '⚡', '🎯', '💬', '📣', '🏠']
+/** macOS: the emoji panel can be opened from the app. */
+const ON_MAC = navigator.userAgent.includes('Mac')
+
+/** The last character typed or pasted, whole: an emoji may be several code points (a flag, a
+ *  skin tone, a family). The field holds one, so a new one takes the old one's place. */
+function lastGrapheme(text: string): string {
+  const parts = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.trim())]
+  return parts.length ? parts[parts.length - 1].segment : ''
+}
 
 /** Pick a team's picture: an emoji on a color, or an image of the user's own. */
 function TeamPictureSheet({ team, onClose, onSaved }: { team: Team; onClose: () => void; onSaved: () => void }) {
@@ -294,6 +303,7 @@ function TeamPictureSheet({ team, onClose, onSaved }: { team: Team; onClose: () 
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const file = useRef<HTMLInputElement>(null)
+  const emojiField = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const key = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('keydown', key)
@@ -303,6 +313,14 @@ function TeamPictureSheet({ team, onClose, onSaved }: { team: Team; onClose: () 
   const chooseEmoji = (x: string) => {
     setEmoji(x)
     if (x) setImage('')
+  }
+  // the panel puts what is picked into the focused field: this one, its emoji selected
+  const morePalette = () => {
+    const el = emojiField.current
+    if (!el) return
+    el.focus()
+    el.select()
+    void api.emojiPalette()
   }
   const upload = async (f: File | undefined) => {
     if (!f) return
@@ -341,11 +359,13 @@ function TeamPictureSheet({ team, onClose, onSaved }: { team: Team; onClose: () 
         <div className="field">
           <span className="field__label">{t('teams.picture.emoji')}</span>
           <div className="picks">
-            <input className="input input--emoji" placeholder={leadingEmoji(team.name) ?? '🙂'} value={emoji} onChange={(e) => chooseEmoji(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+            <input ref={emojiField} className="input input--emoji" placeholder={leadingEmoji(team.name) ?? '🙂'} value={emoji} onChange={(e) => chooseEmoji(lastGrapheme(e.target.value))} onKeyDown={(e) => e.key === 'Enter' && save()} />
             {TEAM_EMOJI.map((x) => (
               <button key={x} className="pick" data-on={(!image && emoji === x) || undefined} onClick={() => chooseEmoji(emoji === x && !image ? '' : x)}>{x}</button>
             ))}
+            {ON_MAC && <button className="btn btn--small" onClick={morePalette}>{t('teams.picture.more')}</button>}
           </div>
+          <span className="tp__hint">{t('teams.picture.emojiNote')}</span>
         </div>
         <div className="field">
           <span className="field__label">{t('teams.picture.color')}</span>
@@ -403,6 +423,12 @@ function addressOf(s: Session): string {
 }
 
 /** A name with its machine behind it when the session is elsewhere. */
+/** Where a session is, as shown: a paired machine's name, or null for this one. A Grok bot
+ *  lives in the cloud, whichever machine reaches it. */
+function placeOf(s: Session): string | null {
+  return s.harness === 'Grok Bot' ? t('side.cloud') : s.host?.name ?? null
+}
+
 function withHost(name: string, host?: string | null): string {
   return host ? `${name} @ ${host}` : name
 }
@@ -1087,8 +1113,8 @@ function Agents({ onCompose, onOpenPage }: { onCompose: (to: string) => void; on
   const groups = useMemo(() => {
     const m = new Map<string, { key: string; title: string; items: Session[] }>()
     for (const s of shown) {
-      const key = s.host?.id ?? 'local'
-      if (!m.has(key)) m.set(key, { key, title: s.host?.name ?? t('side.local'), items: [] })
+      const key = s.harness === 'Grok Bot' ? 'cloud' : s.host?.id ?? 'local'
+      if (!m.has(key)) m.set(key, { key, title: placeOf(s) ?? t('side.local'), items: [] })
       m.get(key)!.items.push(s)
     }
     return Array.from(m.values())
@@ -1397,7 +1423,7 @@ function SessionPage({ id, groups, onFiled, onCompose, onFeedPick, onBack }: { i
                 <button className="sp__about" data-empty={!s.about || undefined} onClick={edit}>{s.about || t('sp.addAbout')}</button>
                 <div className="sp__chips">
                   <ProjectPicker s={s} groups={groups} onMoved={() => { load(); onFiled() }} />
-                  <span className="sp__chip">{s.harness}{s.host ? ` · ${s.host.name}` : ` · ${t('side.local')}`}</span>
+                  <span className="sp__chip">{s.harness} · {placeOf(s) ?? t('side.local')}</span>
                   {s.cwd_short && <span className="sp__chip sp__chip--path" title={s.cwd ?? ''}>{s.cwd_short}</span>}
                 </div>
                 {!s.host && (
@@ -2314,14 +2340,14 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
 /** Someone picked for a team: a session listed now, or a member of a suggestion that may not be. */
 type Mate = { key: string; name: string; machine: string | null; session: Session | null }
 
-const mateOf = (s: Session): Mate => ({ key: memberKey(s), name: s.name, machine: s.host?.name ?? null, session: s })
+const mateOf = (s: Session): Mate => ({ key: memberKey(s), name: s.name, machine: s.harness === 'Grok Bot' ? null : s.host?.name ?? null, session: s })
 const liveliest = (a: Session, b: Session) => Number(b.running) - Number(a.running) || b.last_active - a.last_active
 
 /** Every word of the search somewhere in what the picker shows of a session. */
 function pickMatch(s: Session, q: string): boolean {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean)
   if (words.length === 0) return true
-  const hay = [s.name, s.app_name, s.contact, s.group?.name, s.cwd, s.host?.name ?? t('side.local'), s.harness].filter(Boolean).join('\n').toLowerCase()
+  const hay = [s.name, s.app_name, s.contact, s.group?.name, s.cwd, placeOf(s) ?? t('side.local'), s.harness].filter(Boolean).join('\n').toLowerCase()
   return words.every((w) => hay.includes(w))
 }
 
@@ -2342,7 +2368,7 @@ function MateChip({ m, onRemove }: { m: Mate; onRemove?: () => void }) {
 function MatePicker({ label, sessions, picked, skip, onPick, searchRef }: { label: string; sessions: Session[]; picked: Mate[]; skip?: Set<string>; onPick: (next: Mate[]) => void; searchRef?: React.Ref<HTMLInputElement> }) {
   const [query, setQuery] = useState('')
   const has = new Set(picked.map((p) => p.key))
-  const rows = sessions.filter((s) => !skip?.has(memberKey(s)) && pickMatch(s, query))
+  const rows = sessions.filter((s) => !skip?.has(memberId(memberKey(s))) && pickMatch(s, query))
   const toggle = (s: Session) => {
     const k = memberKey(s)
     onPick(has.has(k) ? picked.filter((p) => p.key !== k) : [...picked, mateOf(s)])
@@ -2368,7 +2394,7 @@ function MatePicker({ label, sessions, picked, skip, onPick, searchRef }: { labe
                   <span className="tpick__name">{plain(s.name)}</span>
                   <HarnessMark harness={s.harness} size={13} />
                 </span>
-                <span className="tpick__sub">{[s.host?.name ?? t('side.local'), s.group?.name || s.cwd_short].filter(Boolean).join(' · ')}</span>
+                <span className="tpick__sub">{[placeOf(s) ?? t('side.local'), s.group?.name || s.cwd_short].filter(Boolean).join(' · ')}</span>
               </span>
               <span className="presence" data-on={s.running || undefined} title={s.running ? t('presence.onTip') : presence(s)} />
             </label>
@@ -2401,7 +2427,7 @@ function TeamSheet({ what, onClose }: { what: TeamSheetFor; onClose: () => void 
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [onClose])
-  const skip = useMemo(() => (what.kind === 'add' ? new Set(what.team.members.map((m) => m.key)) : undefined), [what])
+  const skip = useMemo(() => (what.kind === 'add' ? new Set(what.team.members.map((m) => memberId(m.key))) : undefined), [what])
   const ready = create ? !!name.trim() && picked.length >= 2 : picked.length >= 1
   const go = async () => {
     if (!ready || busy) return
@@ -2592,7 +2618,7 @@ function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispa
     if (el) el.scrollTop = el.scrollHeight
   }, [last])
   const join = (names: string[]) => names.join(lang === 'zh' ? '、' : ', ')
-  const byKey = new Map(team.members.map((m) => [m.key, m]))
+  const byKey = new Map(team.members.map((m) => [memberId(m.key), m]))
   // messages between two members on another machine are kept there, not here
   const elsewhere = team.members.some((m) => m.machine)
   let lastDay = ''
@@ -2604,7 +2630,7 @@ function TeamActivityView({ team, onFeedPick }: { team: Team; onFeedPick: (dispa
           const day = letterDay(e.created)
           const head = day !== lastDay ? day : null
           lastDay = day
-          const who = e.from_key ? byKey.get(e.from_key) : undefined
+          const who = e.from_key ? byKey.get(memberId(e.from_key)) : undefined
           const name = e.by_user ? t('teams.channel.you') : plain(who?.session?.name ?? e.from)
           return (
             <div key={e.dispatch_id + e.created + e.from}>
@@ -2956,6 +2982,17 @@ function TeamConflictCard({ c, mine, act }: { c: TeamConflict; mine: Team[]; act
 }
 
 /** The teams the user made, and the ones Dispatch thinks would fit. Only the user makes or changes one. */
+/** Proposals as the user sees them: one card each, the ones proposed together as one. */
+function proposalCards(list: TeamProposal[]): TeamProposal[][] {
+  const by = new Map<string, TeamProposal[]>()
+  for (const p of list) {
+    const k = p.batch ?? p.id
+    if (!by.has(k)) by.set(k, [])
+    by.get(k)!.push(p)
+  }
+  return [...by.values()]
+}
+
 const proposalTitle = (p: TeamProposal) =>
   p.team ? t('teams.proposal.change', { name: plain(p.from.name), team: p.team.name }) : t('teams.proposal.new', { name: plain(p.from.name), team: p.name })
 
@@ -2981,6 +3018,42 @@ function ProposalCard({ p, onReview, onDecline }: { p: TeamProposal; onReview: (
         </span>
       </div>
     </div>
+  )
+}
+
+/** What a proposal changes, row by row: in the sheet for one team and for each in a batch. */
+function ProposalRows({ p }: { p: TeamProposal }) {
+  useLang()
+  const row = (label: string, body: ReactNode) => (
+    <div className="tprop__row">
+      <span className="field__label">{label}</span>
+      {body}
+    </div>
+  )
+  const text = (v: string) => (v ? <span className="tprop__text">{v}</span> : <span className="tprop__text tprop__text--faint">{t('teams.proposal.cleared')}</span>)
+  return (
+    <>
+      {!p.team && row(t('teams.proposal.name'), text(p.name))}
+      {p.team && p.name && row(t('teams.proposal.rename'), text(p.name))}
+      {p.add.length > 0 && row(p.team ? t('teams.proposal.add') : t('teams.proposal.members'), <div className="team__chips">{p.add.map((m) => <MateChip key={m.key} m={m} />)}</div>)}
+      {p.remove.length > 0 && row(t('teams.proposal.remove'), <div className="team__chips">{p.remove.map((m) => <span key={m.key} className="tprop__out"><MateChip m={m} /></span>)}</div>)}
+      {p.picture &&
+        row(
+          t('teams.proposal.picture'),
+          <span className="tprop__pic">
+            {p.team && (
+              <>
+                <TeamAvatar name={p.team.name} pic={p.team.avatar} size={28} />
+                <span className="tprop__arrow">→</span>
+              </>
+                )}
+                <TeamAvatar name={p.name || p.team?.name || ''} pic={p.avatar} size={28} />
+                {!p.avatar && <span className="tprop__text tprop__text--faint">{t('teams.proposal.pictureCleared')}</span>}
+              </span>,
+            )}
+          {p.about !== null && row(t('teams.proposal.about'), text(p.about))}
+          {p.brief !== null && row(t('teams.proposal.brief'), p.brief ? <div className="tprop__brief">{p.brief}</div> : text(''))}
+    </>
   )
 }
 
@@ -3014,13 +3087,6 @@ function ProposalSheet({ p, onClose, onAccepted }: { p: TeamProposal; onClose: (
   const trust = !p.team
     ? t('teams.create.trust')
     : [p.add.length > 0 ? t('teams.add.trust') : '', p.remove.length > 0 ? t('teams.proposal.removeTrust') : '', p.add.length + p.remove.length === 0 ? t('teams.proposal.textTrust') : ''].filter(Boolean).join(lang === 'zh' ? '' : ' ')
-  const row = (label: string, body: ReactNode) => (
-    <div className="tprop__row">
-      <span className="field__label">{label}</span>
-      {body}
-    </div>
-  )
-  const text = (v: string) => (v ? <span className="tprop__text">{v}</span> : <span className="tprop__text tprop__text--faint">{t('teams.proposal.cleared')}</span>)
   return (
     <div className="sheet" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="sheet__card sheet__card--team" role="dialog" aria-label={t('teams.proposal.title')}>
@@ -3031,26 +3097,7 @@ function ProposalSheet({ p, onClose, onAccepted }: { p: TeamProposal; onClose: (
           </div>
         </div>
         {p.why && <div className="tprop__why">{t('teams.proposal.why', { why: p.why })}</div>}
-        {!p.team && row(t('teams.proposal.name'), text(p.name))}
-        {p.team && p.name && row(t('teams.proposal.rename'), text(p.name))}
-        {p.add.length > 0 && row(p.team ? t('teams.proposal.add') : t('teams.proposal.members'), <div className="team__chips">{p.add.map((m) => <MateChip key={m.key} m={m} />)}</div>)}
-        {p.remove.length > 0 && row(t('teams.proposal.remove'), <div className="team__chips">{p.remove.map((m) => <span key={m.key} className="tprop__out"><MateChip m={m} /></span>)}</div>)}
-        {p.picture &&
-          row(
-            t('teams.proposal.picture'),
-            <span className="tprop__pic">
-              {p.team && (
-                <>
-                  <TeamAvatar name={p.team.name} pic={p.team.avatar} size={28} />
-                  <span className="tprop__arrow">→</span>
-                </>
-              )}
-              <TeamAvatar name={p.name || p.team?.name || ''} pic={p.avatar} size={28} />
-              {!p.avatar && <span className="tprop__text tprop__text--faint">{t('teams.proposal.pictureCleared')}</span>}
-            </span>,
-          )}
-        {p.about !== null && row(t('teams.proposal.about'), text(p.about))}
-        {p.brief !== null && row(t('teams.proposal.brief'), p.brief ? <div className="tprop__brief">{p.brief}</div> : text(''))}
+        <ProposalRows p={p} />
         <div className="teams__note">{t('teams.proposal.note')}</div>
         <div className="team__trust">{trust}</div>
         {err && <div className="notice">{err}</div>}
@@ -3064,12 +3111,129 @@ function ProposalSheet({ p, onClose, onAccepted }: { p: TeamProposal; onClose: (
   )
 }
 
+/** Several teams a session proposed at once: one card, decided team by team in its sheet. */
+function BatchCard({ list, onReview, onDecline }: { list: TeamProposal[]; onReview: () => void; onDecline: () => void }) {
+  useLang()
+  const first = list[0]
+  return (
+    <div className="card team">
+      <div className="team__head team__head--top">
+        <TeamAvatar name={first.team?.name ?? first.name} pic={first.picture ? first.avatar : first.team?.avatar} size={30} />
+        <div className="team__main">
+          <span className="team__name">{t('teams.proposal.batch', { name: plain(first.from.name), n: String(list.length) })}</span>
+          {first.why && <span className="team__why">{t('teams.proposal.why', { why: first.why })}</span>}
+          <div className="tbatch__faces">
+            {list.map((p) => (
+              <span key={p.id} className="tbatch__face">
+                <TeamAvatar name={p.team?.name ?? p.name} pic={p.picture ? p.avatar : p.team?.avatar} size={18} />
+                <span className="tbatch__facename">{p.team?.name ?? p.name}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+        <span className="team__acts">
+          <button className="btn btn--ghost btn--small" onClick={onDecline}>{t('teams.proposal.declineAll')}</button>
+          <button className="btn btn--primary btn--small" onClick={onReview}>{t('teams.proposal.review')}</button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** A batch in full: every team it proposes, each ticked to begin with. Accepting makes the
+ *  ticked ones and declines the rest; what accepting grants is said above the button. */
+function BatchSheet({ list, onClose, onDone }: { list: TeamProposal[]; onClose: () => void; onDone: () => void }) {
+  const lang = useLang()
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(list.map((p) => p.id)))
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const key = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [onClose])
+  const toggle = (id: string) =>
+    setPicked((old) => {
+      const next = new Set(old)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const chosen = list.filter((p) => picked.has(p.id))
+  // one at a time, as the sheet for one does: a team that cannot be made says so and the rest go on
+  const decide = async (accept: boolean) => {
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    const failed: string[] = []
+    for (const p of list) {
+      try {
+        if (accept && picked.has(p.id)) await api.proposalAccept(p.id)
+        else await api.proposalDecline(p.id)
+      } catch (e) {
+        failed.push(`${p.team?.name ?? p.name}: ${String(e)}`)
+      }
+    }
+    setBusy(false)
+    if (failed.length > 0) setErr(failed.join('\n'))
+    else onDone()
+  }
+  const trust = [
+    chosen.some((p) => !p.team) ? t('teams.create.trust') : '',
+    chosen.some((p) => p.team && p.add.length > 0) ? t('teams.add.trust') : '',
+    chosen.some((p) => p.remove.length > 0) ? t('teams.proposal.removeTrust') : '',
+    chosen.every((p) => p.team && p.add.length + p.remove.length === 0) ? t('teams.proposal.textTrust') : '',
+  ]
+    .filter(Boolean)
+    .join(lang === 'zh' ? '' : ' ')
+  const first = list[0]
+  return (
+    <div className="sheet" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="sheet__card sheet__card--team" role="dialog" aria-label={t('teams.proposal.title')}>
+        <div className="sheet__head">
+          <div className="sheet__title">
+            <span>{t('teams.proposal.batch', { name: plain(first.from.name), n: String(list.length) })}</span>
+            <span className="sheet__sub">{t('teams.proposal.from', { name: plain(first.from.name) })}{first.from.machine ? ` · ${first.from.machine}` : ''}</span>
+          </div>
+        </div>
+        {first.why && <div className="tprop__why">{t('teams.proposal.why', { why: first.why })}</div>}
+        <div className="tbatch">
+          {list.map((p) => (
+            <div key={p.id} className="tbatch__item" data-off={!picked.has(p.id) || undefined}>
+              <label className="tbatch__head">
+                <input type="checkbox" checked={picked.has(p.id)} onChange={() => toggle(p.id)} />
+                <TeamAvatar name={p.team?.name ?? p.name} pic={p.picture ? p.avatar : p.team?.avatar} size={24} />
+                <span className="tbatch__name">{p.team?.name ?? p.name}</span>
+                <span className="tbatch__kind">{p.team ? t('teams.proposal.kindChange') : t('teams.proposal.kindNew')}</span>
+              </label>
+              {picked.has(p.id) && (
+                <div className="tbatch__rows">
+                  <ProposalRows p={p} />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="teams__note">{t('teams.proposal.batchNote')}</div>
+        {chosen.length > 0 && <div className="team__trust">{trust}</div>}
+        {err && <div className="notice">{err}</div>}
+        <div className="sheet__foot">
+          <span className="bar__spacer" />
+          <button className="btn btn--ghost" disabled={busy} onClick={() => decide(false)}>{t('teams.proposal.declineAll')}</button>
+          <button className="btn btn--primary" disabled={busy || chosen.length === 0} onClick={() => decide(true)}>{t('teams.proposal.acceptPicked', { n: String(chosen.length) })}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; onChanged: () => void }) {
   const lang = useLang()
   const [view, setView] = useState<TeamsView | null>(null)
   const [mode, setMode] = useState<'off' | 'new' | 'all' | null>(null)
   const [sheet, setSheet] = useState<TeamSheetFor | null>(null)
   const [reviewing, setReviewing] = useState<TeamProposal | null>(null)
+  const [reviewingBatch, setReviewingBatch] = useState<TeamProposal[] | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const load = useCallback(() => {
     api.teamsView().then(setView).catch((e) => setMsg(String(e)))
@@ -3124,9 +3288,22 @@ function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; on
               <div className="section-head__title">{t('teams.proposed')}</div>
               <div className="section-head__sub">{t('teams.proposed.sub')}</div>
             </div>
-            {(view?.proposals ?? []).map((p) => (
-              <ProposalCard key={p.id} p={p} onReview={() => setReviewing(p)} onDecline={() => act(() => api.proposalDecline(p.id)).then(onChanged)} />
-            ))}
+            {proposalCards(view?.proposals ?? []).map((list) =>
+              list.length > 1 ? (
+                <BatchCard
+                  key={list[0].batch ?? list[0].id}
+                  list={list}
+                  onReview={() => setReviewingBatch(list)}
+                  onDecline={() =>
+                    act(async () => {
+                      for (const p of list) await api.proposalDecline(p.id)
+                    }).then(onChanged)
+                  }
+                />
+              ) : (
+                <ProposalCard key={list[0].id} p={list[0]} onReview={() => setReviewing(list[0])} onDecline={() => act(() => api.proposalDecline(list[0].id)).then(onChanged)} />
+              ),
+            )}
             {sugs.length === 0 && teams.length > 0 && (
               <div className="section-head">
                 <div className="section-head__title">{t('teams.title')}</div>
@@ -3177,6 +3354,21 @@ function Teams({ onOpenTeam, onChanged }: { onOpenTeam: (id: string) => void; on
         {msg && <div className="notice" onClick={() => setMsg(null)}>{msg}</div>}
       </div>
       {sheet && <TeamSheet what={sheet} onClose={closeSheet} />}
+      {reviewingBatch && (
+        <BatchSheet
+          list={reviewingBatch}
+          onClose={() => {
+            setReviewingBatch(null)
+            load()
+            onChanged()
+          }}
+          onDone={() => {
+            setReviewingBatch(null)
+            load()
+            onChanged()
+          }}
+        />
+      )}
       {reviewing && (
         <ProposalSheet
           p={reviewing}
@@ -3403,10 +3595,10 @@ function SideProjects({ sessions, suggestions, order, wrote, active, onOpen, rel
                 </div>
               )}
               {open && rows.map((s) => (
-                <div key={`${hostKey(s)}|${s.id}`} className="agent agent--link" title={[s.host?.name, s.cwd].filter(Boolean).join(' · ')} data-active={active === addressOf(s) || undefined} onPointerDown={(e) => hold(e, { kind: 'session', s, from: g.id, label: plain(s.name) })} onClick={() => !justDragged.current && onOpen(addressOf(s))}>
+                <div key={`${hostKey(s)}|${s.id}`} className="agent agent--link" title={[placeOf(s), s.cwd].filter(Boolean).join(' · ')} data-active={active === addressOf(s) || undefined} onPointerDown={(e) => hold(e, { kind: 'session', s, from: g.id, label: plain(s.name) })} onClick={() => !justDragged.current && onOpen(addressOf(s))}>
                   <Avatar name={s.name} look={s.avatar} appName={s.app_name} size={20} harness={s.harness} />
                   <span className="agent__name">{plain(s.name)}</span>
-                  {g.hosts.size > 1 && s.host && <span className="agent__host">{s.host.name}</span>}
+                  {g.hosts.size > 1 && s.host && s.harness !== 'Grok Bot' && <span className="agent__host">{s.host.name}</span>}
                   <span className="presence" data-on={s.running || undefined} title={s.running ? t('presence.onTip') : t('presence.offlineTip')} />
                 </div>
               ))}
@@ -3696,6 +3888,9 @@ export function App() {
   const [teamConflicts, setTeamConflicts] = useState(0)
   const [teamProposals, setTeamProposals] = useState(0)
   const [sideTeams, setSideTeams] = useState<TeamItem[]>([])
+  // the teams under Teams can be folded away; the open team still shows
+  const [folded, toggleFolded] = useKeptSet('dispatch.side.folded')
+  const teamsFolded = folded.has('teams')
   const [teamId, setTeamId] = useState<string | null>(null)
   const [pick, setPick] = useState<string | null>(null)
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -3782,17 +3977,28 @@ export function App() {
       <nav className="side" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>Dispatch</div>
         <div className="group" data-tauri-drag-region>
-          {NAV.map((n) => (
-            <button key={n.key} className="nav" data-active={screen === n.key || undefined} onClick={() => setScreen(n.key)}>
-              <span className="nav__icon"><Icon name={n.icon} size={17} /></span>
-              <span className="nav__label">{t(n.label)}</span>
-              {n.key === 'feed' && queued > 0 && <span className="count" title={t('nav.waiting', { n: queued })}>{queued}</span>}
-              {n.key === 'teams' && teamConflicts > 0 && <span className="count" title={t('teams.conflict.nav')}>!</span>}
-              {n.key === 'teams' && teamConflicts === 0 && teamProposals > 0 && <span className="count" title={t('teams.proposal.nav', { n: teamProposals })}>{teamProposals}</span>}
-            </button>
-          ))}
-          {/* every team, under Teams: each opens its own page */}
-          {sideTeams.map((tm) => (
+          {NAV.map((n) => {
+            const row = (
+              <button key={n.key} className="nav" data-active={screen === n.key || undefined} onClick={() => setScreen(n.key)}>
+                <span className="nav__icon"><Icon name={n.icon} size={17} /></span>
+                <span className="nav__label">{t(n.label)}</span>
+                {n.key === 'feed' && queued > 0 && <span className="count" title={t('nav.waiting', { n: queued })}>{queued}</span>}
+                {n.key === 'teams' && teamConflicts > 0 && <span className="count" title={t('teams.conflict.nav')}>!</span>}
+                {n.key === 'teams' && teamConflicts === 0 && teamProposals > 0 && <span className="count" title={t('teams.proposal.nav', { n: teamProposals })}>{teamProposals}</span>}
+              </button>
+            )
+            if (n.key !== 'teams' || sideTeams.length === 0) return row
+            return (
+              <div key={n.key} className="navfold">
+                {row}
+                <button className="navfold__toggle" title={teamsFolded ? t('nav.teams.unfold') : t('nav.teams.fold')} aria-expanded={!teamsFolded} onClick={() => toggleFolded('teams')}>
+                  <svg className="proj__chev" data-open={!teamsFolded || undefined} width="10" height="10" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 3 7.5 6 4.5 9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+              </div>
+            )
+          })}
+          {/* every team, under Teams: each opens its own page (folded: only the open one) */}
+          {sideTeams.filter((tm) => !teamsFolded || (screen === 'team' && teamId === tm.id)).map((tm) => (
             <button key={tm.id} className="nav nav--sub" data-active={(screen === 'team' && teamId === tm.id) || undefined} title={tm.name} onClick={() => openTeam(tm.id)}>
               <TeamAvatar name={tm.name} pic={tm.avatar} size={16} />
               <span className="nav__label">{tm.name}</span>

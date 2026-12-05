@@ -155,6 +155,15 @@ enum Cmd {
         /// The picture's background, #rrggbb ("" for the team's own)
         #[arg(long)]
         color: Option<String>,
+        /// An image for the team's picture: a PNG or JPEG file, such as a product's logo, made
+        /// small if it is large ("" takes it away)
+        #[arg(long)]
+        image: Option<String>,
+        /// Several teams at once: a JSON file holding a list with one object per team, each with
+        /// the fields above (team, name, members, remove, about, brief, emoji, color, image,
+        /// why). The user sees them together and answers team by team
+        #[arg(long)]
+        batch: Option<String>,
         /// One line for the user: why you propose it
         #[arg(long)]
         why: Option<String>,
@@ -416,12 +425,28 @@ fn run() -> Result<i32> {
                 }
             }
         }
-        Cmd::Propose { team, name, members, remove, about, brief, emoji, color, why, json } => {
-            let v = dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, emoji, color, why })?;
+        Cmd::Propose { team, name, members, remove, about, brief, emoji, color, image, batch, why, json } => {
+            let v = match batch {
+                Some(file) => {
+                    let text = std::fs::read_to_string(&file).map_err(|e| anyhow!("{file}: {e}"))?;
+                    let list: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| anyhow!("{file}: {e}"))?;
+                    let of = |v: &serde_json::Value| {
+                        let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
+                        let list = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                        dispatch_core::ops::TeamProposal { team: text("team"), name: text("name"), members: list("members"), remove: list("remove"), about: text("about"), brief: text("brief"), emoji: text("emoji"), color: text("color"), image: text("image"), why: text("why") }
+                    };
+                    dispatch_core::ops::propose_teams(list.iter().map(of).collect(), why)?
+                }
+                None => dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, emoji, color, image, why })?,
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
-                println!("{}", t("cli.proposed").replace("{id}", v["proposal"]["id"].as_str().unwrap_or("")));
+                let ids: Vec<&str> = match v["proposals"].as_array() {
+                    Some(all) => all.iter().filter_map(|p| p["id"].as_str()).collect(),
+                    None => v["proposal"]["id"].as_str().into_iter().collect(),
+                };
+                println!("{}", t("cli.proposed").replace("{id}", &ids.join(", ")));
             }
         }
         Cmd::Post { team, text, mention, json } => {
