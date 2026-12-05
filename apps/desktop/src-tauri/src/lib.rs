@@ -1842,6 +1842,7 @@ fn tray_menu(app: &AppHandle, sum: &watch::Summary) -> tauri::Result<Menu<tauri:
     menu.append(&MenuItem::with_id(app, "compose", t("tray.compose"), true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "support", t("tray.support"), true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "telegram", t("tray.telegram"), true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::quit(app, Some(t("tray.quit")))?)?;
     Ok(menu)
 }
@@ -1849,8 +1850,9 @@ fn tray_menu(app: &AppHandle, sum: &watch::Summary) -> tauri::Result<Menu<tauri:
 fn on_tray_menu(app: &AppHandle, id: &str) {
     match id {
         "open" => show_main(app),
-        "support" => {
-            if let Err(error) = open_url("https://discord.gg/dZFZBdAvJp") {
+        "support" | "telegram" => {
+            let url = if id == "telegram" { "https://t.me/+exNlklB-CJ80OTc1" } else { "https://discord.gg/dZFZBdAvJp" };
+            if let Err(error) = open_url(url) {
                 eprintln!("{error}");
             }
         }

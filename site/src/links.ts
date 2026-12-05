@@ -9,5 +9,6 @@ export const LINKS = {
   latestApi: `https://api.github.com/repos/${REPO}/releases/latest`,
   x: 'https://x.com/yuntongdev',
   discord: 'https://discord.gg/dZFZBdAvJp',
+  telegram: 'https://t.me/+exNlklB-CJ80OTc1',
   email: 'dispatch@yytyyf.com',
 }

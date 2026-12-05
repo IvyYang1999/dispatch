@@ -340,6 +340,9 @@ export function App() {
           <Out href={LINKS.discord} soon={t.soon}>
             Discord
           </Out>
+          <Out href={LINKS.telegram} soon={t.soon}>
+            Telegram
+          </Out>
           <Out href={LINKS.email ? `mailto:${LINKS.email}` : null} soon={t.soon}>
             {LINKS.email ?? t.email}
           </Out>
