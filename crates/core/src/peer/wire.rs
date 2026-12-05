@@ -81,6 +81,21 @@ pub enum Request {
     /// Keep whichever of ours is newer and answer with what you have now. A machine that
     /// predates this closes the connection, and is not asked again for a while.
     Teams { book: serde_json::Value },
+    /// What one of your sessions shares with a session of mine (`reader_id`, none for the
+    /// command line), as your settings decide: what `dispatch_context` gives there. You note
+    /// the read. Only between machines the user confirmed. A machine that predates this
+    /// closes the connection.
+    Context {
+        session_id: String,
+        #[serde(default)]
+        reader_id: Option<String>,
+        #[serde(default)]
+        reader_name: Option<String>,
+        #[serde(default)]
+        all: bool,
+    },
+    /// Who read one of your sessions, and whom it read, as you noted them (`reads`).
+    Reads { session_id: String, limit: usize },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +128,8 @@ pub enum Response {
     Transcript { turns: Vec<crate::transcript::Turn> },
     Projects { book: serde_json::Value },
     Teams { book: serde_json::Value },
+    Context { context: serde_json::Value },
+    Reads { read_it: Vec<crate::reads::Read>, it_read: Vec<crate::reads::Read> },
     Ok,
     Error { message: String },
 }

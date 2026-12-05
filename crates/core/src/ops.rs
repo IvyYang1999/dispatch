@@ -1610,7 +1610,8 @@ pub fn session_page(store: &Store, query: &str) -> Result<Value> {
         None => (crate::transcript::recent(&s, 80), s.transcript.is_some()),
     };
     let rounds = crate::transcript::rounds(&turns, 16);
-    Ok(json!({ "session": session, "dispatches": dispatches, "rounds": rounds, "transcript_available": readable }))
+    let reads = crate::reads::page(&s, 30);
+    Ok(json!({ "session": session, "dispatches": dispatches, "rounds": rounds, "transcript_available": readable, "reads": reads }))
 }
 
 /// How to open a session on this machine: a URL the system opens, or a command to copy.

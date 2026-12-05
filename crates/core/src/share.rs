@@ -165,6 +165,8 @@ pub fn list_for_agents(mut v: Value, key: &str) -> Value {
         for s in a.iter_mut() {
             *s = for_agents(s.take());
         }
+        // a session that shares its questions showed them: that is a read too
+        crate::reads::listed(&crate::reads::Side::caller(), a);
     }
     v
 }
@@ -172,6 +174,38 @@ pub fn list_for_agents(mut v: Value, key: &str) -> Value {
 /// What an agent may know of a session before writing to it, as its share setting allows.
 pub fn context(s: &Session) -> Value {
     context_for(s, None, true)
+}
+
+/// What `dispatch_context` hands the calling session about `s`: `context_for` for a session
+/// here; for one on a paired machine, what that machine answers by its own settings and teams
+/// (it notes the read too). A read of questions or rounds is noted here (`reads`).
+pub fn context_of(s: &Session, all: bool) -> Value {
+    let reader = crate::reads::Side::caller();
+    let known = reader.id != "cli";
+    let v = match &s.host {
+        None => {
+            let key = known.then(|| crate::teams::member_key(None, &reader.id));
+            context_for(s, key.as_deref(), all)
+        }
+        Some(h) => match crate::peer::context(h, &s.id, known.then_some(&reader), all) {
+            Ok(mut v) => {
+                // that machine wrote its own address for it; from here it is <machine>/<id>
+                v["address"] = json!(shared_address(&s.id, Some(&h.id)));
+                v
+            }
+            Err(e) => {
+                let mut v = context_for(s, None, all);
+                let why = match e {
+                    crate::peer::PeerError::Offline(_) => "share.remote_offline",
+                    _ => "share.remote_failed",
+                };
+                v["note"] = json!(crate::i18n::t(why).replace("{host}", &h.name));
+                v
+            }
+        },
+    };
+    crate::reads::context(&reader, &crate::reads::Side::of(s), &v);
+    v
 }
 
 /// Where a member's reading of its teammates' rounds is kept: `<reader> <target>` → the time of
