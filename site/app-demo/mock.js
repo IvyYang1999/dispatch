@@ -214,8 +214,10 @@
       .map(sessionOf)
       .filter(Boolean)
       .map((s) => ({ key: `${s.host ? s.host.id : ''}|${s.id}`, name: s.name, state: 'here', machine: s.host ? s.host.name : null, session: publicSession(s) }))
-    return [{ id: 'team-storefront', name: L('Storefront release', '商城发版'), created: Date.now() - 3 * 24 * 60 * MIN, about: L('Ship the storefront every week', '每周发一次商城'), brief: '', avatar: { emoji: '🚀', color: '#e8f0fe' }, members }]
+    return [{ id: 'team-storefront', name: L('Storefront release', '商城发版'), created: Date.now() - 3 * 24 * 60 * MIN, about: L('Ship the storefront every week', '每周发一次商城'), brief: '', avatar: { emoji: '🚀', color: '#e8f0fe' }, rules: { ...teamRules }, members }]
   }
+  // what the demo team lets its members do (`teams::Rules`): the defaults until changed
+  const teamRules = { skip_review: true, rounds: true, channel: 'named' }
   // what was posted to the demo team's channel, as the app's clock writes it
   const stampOf = (ms) => {
     const d = new Date(ms)
@@ -627,6 +629,13 @@
       case 'set_wake':
         settings.wake = args.mode
         return args.mode
+      case 'team_rules': {
+        const r = args.rules || {}
+        if (r.channel !== 'named' && r.channel !== 'all') throw new Error(`a team's channel goes to \`named\` or \`all\`, not \`${r.channel}\``)
+        Object.assign(teamRules, { skip_review: !!r.skip_review, rounds: !!r.rounds, channel: r.channel })
+        changed()
+        return null
+      }
       case 'set_share_grok':
         settings.shareGrok = !!args.on
         return settings.shareGrok

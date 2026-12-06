@@ -125,7 +125,8 @@ pub fn run(store: &Store, input: &str) -> Result<HookOutput> {
         return Ok(quiet);
     }
     recover_stale(store, std::time::Duration::from_secs(60));
-    let mut letters = store.list(Some(sid), true)?;
+    // a channel post its team does not push stays in the channel (`channel::held_back`)
+    let mut letters = crate::channel::without_held_back(store.list(Some(sid), true)?);
     if letters.is_empty() {
         return Ok(quiet);
     }

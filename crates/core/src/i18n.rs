@@ -393,6 +393,8 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "channel.unreachable" => ("这台电脑现在找不到这个会话", "this machine cannot find that session now"),
         "channel.nobody" => ("团队「{team}」里没有这台电脑现在能送到的其他成员，没有发出。", "No other member of team \"{team}\" can be reached from this machine now; nothing was posted."),
         "channel.posted_note" => ("点名的成员会被叫醒；其他成员在下次开口时读到，不会被打断。", "The members it names are woken; the others read it the next time they speak, without being interrupted."),
+        "channel.posted_note_named" => ("点名的成员会被叫醒；这个团队的频道只推给被点名的成员，其他成员需要时自己看频道。", "The members it names are woken. This team's channel reaches only the members a post names: the others read the channel when they need to."),
+        "cli.posted_kept" => ("没推给（需要时自己看频道）：{list}", "Not pushed (they read the channel when they need to): {list}"),
         "channel.posts_note" => ("这台电脑上有的频道消息，旧的在前。", "The channel posts this machine holds, oldest first."),
         // a post to a team's channel: every member got it; only the named ones were woken
         "send.channel_named" => (

@@ -463,9 +463,14 @@ fn run() -> Result<i32> {
                 if !woken.is_empty() {
                     println!("  {}", t("cli.posted_woken").replace("{list}", &woken));
                 }
-                let quiet = names("sent", Some(false));
+                let unnamed = |pushed: bool| v["sent"].as_array().map(|a| a.iter().filter(|x| x["named"].as_bool() == Some(false) && x["pushed"].as_bool().unwrap_or(true) == pushed).filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                let quiet = unnamed(true);
                 if !quiet.is_empty() {
                     println!("  {}", t("cli.posted_quiet").replace("{list}", &quiet));
+                }
+                let kept = unnamed(false);
+                if !kept.is_empty() {
+                    println!("  {}", t("cli.posted_kept").replace("{list}", &kept));
                 }
                 let left = names("left_out", None);
                 if !left.is_empty() {

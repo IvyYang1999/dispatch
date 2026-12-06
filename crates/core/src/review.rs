@@ -193,10 +193,11 @@ pub fn app_installed(store: &Store) -> bool {
 }
 
 /// The user let this sender write to this recipient without asking each time: for this pair
-/// (the review window's "don't ask again"), or by putting both in one team (`teams`).
+/// (the review window's "don't ask again"), or by putting both in one team that lets its
+/// members (`teams::Rules::skip_review`).
 fn standing(store: &Store, from: &str, to: &Session) -> bool {
     let host = to.host.as_ref().map(|h| h.id.as_str());
-    trusted(store, from, &to.id, host) || crate::teams::load().together(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
+    trusted(store, from, &to.id, host) || crate::teams::load().writes_unseen(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
 }
 
 /// Whether a message from `from` to `to` waits for the user. Not when the user sent it from
@@ -507,8 +508,14 @@ mod tests {
         crate::settings::set("review", json!("all")).unwrap();
         assert!(needed(&store, a, &here(b)));
         crate::settings::set("review", json!("new")).unwrap();
-        // out of the team: asked about again
+        // a team the user set to review its messages lets nobody write unseen
         let id = crate::teams::load().teams[0].id.clone();
+        let strict = crate::teams::Rules { skip_review: false, ..Default::default() };
+        crate::teams::change(|book| book.set_rules(&id, strict)).unwrap();
+        assert!(needed(&store, a, &here(b)) && needed(&store, a, &there(c)), "its members are reviewed like anyone");
+        assert_eq!(skipped(&store, a, &here(b)).unwrap().state, store::MARK_NONE);
+        crate::teams::change(|book| book.set_rules(&id, crate::teams::Rules::default())).unwrap();
+        // out of the team: asked about again
         crate::teams::change(|book| book.remove(&id, &format!("|{b}"))).unwrap();
         assert!(needed(&store, a, &here(b)) && !needed(&store, a, &there(c)));
         crate::store::set_thread_root(None);

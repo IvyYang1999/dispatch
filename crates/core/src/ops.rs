@@ -122,7 +122,7 @@ fn bare_caller(c: &Caller) -> Session {
 }
 
 /// What `whoami` tells a session the user put in a team.
-const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. A team's `about` says what it is for, and its `brief` is what the user wants every member to know (the goal, the conventions, who handles what): follow it in the team's work. For that work a member is who to write to first: send to its `address`, no search needed. Messages between members of a team are delivered without the user's review window; each message still says whether the user saw it. Write to the one or two members a thing concerns with dispatch_send: that is the default. Post with dispatch_post only what every member needs (a decision, a change others build on), never a status update: every member reads a post, only the ones you mention are woken, the others read it the next time they speak. dispatch_channel shows what the team posted. dispatch_context on a member gives its latest rounds (the ones since you last looked), so you can follow its work without asking.";
+const TEAMS_NOTE: &str = "The user put this session in the team(s) under `teams`; `members` are the other sessions in each. A team's `about` says what it is for, and its `brief` is what the user wants every member to know (the goal, the conventions, who handles what): follow it in the team's work. For that work a member is who to write to first: send to its `address`, no search needed. Each team's `rules` say what the user lets its members do: whether their messages to each other skip the review window (each message still says whether the user saw it), whether they read each other's latest rounds, and whether a channel post reaches every member or only the ones it names. Write to the one or two members a thing concerns with dispatch_send: that is the default. Post with dispatch_post only what every member needs (a decision, a change others build on), never a status update, and mention the members who must act on it. dispatch_channel shows what the team posted: read it when you need to catch up. dispatch_context on a member gives its latest rounds (the ones since you last looked), when its team allows it, so you can follow its work without asking.";
 
 /// The teams the calling session shares with others (`teams`).
 struct Mates {
@@ -215,6 +215,7 @@ fn teams_with(book: &crate::teams::Book, me: &str, all: &[Session], view: &crate
             if !t.brief.is_empty() {
                 v["brief"] = json!(t.brief);
             }
+            v["rules"] = json!(t.rules.for_members());
             v
         })
         .collect()
@@ -259,7 +260,7 @@ pub fn teams() -> Value {
         let machine = if cloud { None } else { peer.map(|p| p.name.clone()) };
         json!({ "key": m.key, "name": name, "state": state, "machine": machine, "session": session })
     };
-    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "members": crate::teams::distinct(&t.members).into_iter().map(&member).collect::<Vec<_>>() })).collect();
+    let teams: Vec<Value> = book.teams.iter().map(|t| json!({ "id": t.id, "name": t.name, "created": t.created, "about": t.about, "brief": t.brief, "avatar": t.avatar, "rules": t.rules, "members": crate::teams::distinct(&t.members).into_iter().map(&member).collect::<Vec<_>>() })).collect();
     // which repository a session works in: read here for this machine's, as told for another's
     let repo = |s: &Session| match &s.host {
         None => s.cwd.as_deref().and_then(crate::repo::digest),
@@ -1031,7 +1032,11 @@ pub fn inbox(store: &Store, session: Option<&str>, all: bool) -> Result<Value> {
         None => caller().map(|c| c.id).ok_or_else(|| anyhow!("no session given and the caller is not a Claude Code or Codex session"))?,
     };
     // a message still held for the user's review has not been sent: its recipient does not see it
-    let letters: Vec<store::Letter> = store.list(Some(&sid), !all)?.into_iter().filter(|l| l.status != store::REVIEW).collect();
+    let mut letters: Vec<store::Letter> = store.list(Some(&sid), !all)?.into_iter().filter(|l| l.status != store::REVIEW).collect();
+    // nor is a channel post its team does not push unread: it is in the channel (`dispatch_channel`)
+    if !all {
+        letters = crate::channel::without_held_back(letters);
+    }
     let rows: Vec<Value> = letters
         .iter()
         .map(|l| json!({ "id": l.id, "short_id": short_id(&l.id), "dispatch_id": l.dispatch_id, "from": l.from, "from_name": l.from_name, "from_host_name": l.from_host_name, "status": l.status, "created": l.created, "urgency": l.urgency, "body": l.body, "path": l.path, "can_reply": send::can_reply(l), "review": mark_json(l), "users_word": send::users_word(l), "channel": l.channel }))

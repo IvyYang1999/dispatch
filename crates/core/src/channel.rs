@@ -2,9 +2,12 @@
 //!
 //! A post is one dispatch with a copy for each member but the one who wrote it. The members it
 //! names (`mentions`) are woken by theirs, as by any message. The others get a quiet copy
-//! (`send::Request::quiet`): kept for them and handed over the next time they speak, put away
-//! unread after a week. A team can keep each other informed without every note costing every
-//! member a turn.
+//! (`send::Request::quiet`), put away unread after a week. What becomes of a quiet copy is the
+//! team's rule (`teams::Rules::channel`): by default it is not handed over (`held_back`), and
+//! the member reads the channel when it needs to; a team set to reach every member hands it
+//! over the next time the member speaks. Either way every machine holds every post, so the
+//! channel reads the same on each. A team can keep each other informed without every note
+//! costing every member a turn, or any tokens at all.
 //!
 //! A member of the team posts, or the user (in the app, or at a terminal). Copies between
 //! members go without the review window, as any message within a team does
@@ -42,6 +45,23 @@ impl Poster {
     fn key(&self) -> Option<String> {
         (!self.person()).then(|| crate::teams::member_key(None, &self.id))
     }
+}
+
+/// A quiet copy of a post that its team does not push (`teams::Rules::channel`): kept, shown in
+/// the channel, never handed over by the hook or listed as unread in the inbox. Decided when it
+/// would be handed over, by this machine's book, so a team's rule covers the copies already
+/// waiting too.
+pub fn held_back(book: &Book, l: &store::Letter) -> bool {
+    !l.wake && l.channel.as_ref().is_some_and(|c| !book.pushes_all(&c.team))
+}
+
+/// `held_back`, reading the book only when there is a quiet post among `letters`.
+pub fn without_held_back(letters: Vec<store::Letter>) -> Vec<store::Letter> {
+    if !letters.iter().any(|l| !l.wake && l.channel.is_some()) {
+        return letters;
+    }
+    let book = crate::teams::load();
+    letters.into_iter().filter(|l| !held_back(&book, l)).collect()
 }
 
 /// The team a post is for: the one `query` names (its id, or its name, whole or in part), or,
@@ -154,6 +174,7 @@ pub fn post(store: &Store, team: Option<&str>, text: &str, mentions: &[String], 
         }
     }
     let channel = Channel { team: team.id.clone(), name: team.name.clone(), mentions: named.iter().map(|m| m.name.clone()).collect() };
+    let to_all = team.rules.pushes_all();
     let dispatch_id = crate::send::new_id();
     let mut sent = vec![];
     let mut left_out = vec![];
@@ -180,7 +201,7 @@ pub fn post(store: &Store, team: Option<&str>, text: &str, mentions: &[String], 
                 channel: Some(channel.clone()),
             },
         )?;
-        sent.push(json!({ "name": m.name, "address": to.address(), "named": wake, "letter_id": rep.letter_id, "route": rep.route, "detail": rep.detail }));
+        sent.push(json!({ "name": m.name, "address": to.address(), "named": wake, "pushed": wake || to_all, "letter_id": rep.letter_id, "route": rep.route, "detail": rep.detail }));
     }
     if sent.is_empty() {
         return Err(anyhow!("{}", t("channel.nobody").replace("{team}", &team.name)));
@@ -191,7 +212,7 @@ pub fn post(store: &Store, team: Option<&str>, text: &str, mentions: &[String], 
         "named": channel.mentions,
         "sent": sent,
         "left_out": left_out,
-        "note": t("channel.posted_note"),
+        "note": t(if to_all { "channel.posted_note" } else { "channel.posted_note_named" }),
     }))
 }
 
@@ -224,7 +245,7 @@ pub fn posts(store: &Store, team: Option<&str>, limit: usize, me: Option<&str>) 
                 "created": first.created,
                 "body": first.body,
                 "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
-                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "named": l.wake })).collect::<Vec<_>>(),
+                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "named": l.wake, "held": store::pending(&l.status) && held_back(&book, l) })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -304,7 +325,7 @@ pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
                 "created": first.created,
                 "body": first.body,
                 "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
-                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "kind": l.status })).collect::<Vec<_>>(),
+                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "kind": l.status, "held": store::pending(&l.status) && held_back(&book, l) })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -355,6 +376,45 @@ mod tests {
 
     fn team(name: &str, keys: &[&str]) -> Team {
         Team { id: format!("t-{name}"), name: name.into(), members: keys.iter().map(|k| Member { key: k.to_string(), name: format!("m{k}") }).collect(), created: 1, ..Default::default() }
+    }
+
+    /// By default a post is handed to the members it names only: the others' copies are kept
+    /// for the channel and the hook leaves them. A team set to reach everyone hands them over.
+    #[test]
+    fn a_post_reaches_the_members_it_names_unless_the_team_pushes_to_all() {
+        let dir = std::env::temp_dir().join(format!("dispatch-team-push-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open();
+        let (a, b) = ("aaaa1111-0000-4000-8000-0000000000a1", "bbbb2222-0000-4000-8000-0000000000b2");
+        let id = crate::teams::change(|bk| bk.create("Shop", vec![Member { key: format!("|{a}"), name: "A".into() }, Member { key: format!("|{b}"), name: "B".into() }])).unwrap();
+        let ch = format!("channel: {}\n", serde_json::to_string(&Channel { team: id.clone(), name: "Shop".into(), mentions: vec![] }).unwrap());
+        let put = |n: &str, wake: bool, ch: &str| {
+            let mut l = crate::store::parse(&format!("---\nid: {n}\ndispatch_id: d-{n}\nfrom: {a}\nfrom_name: A\nto: {b}\nto_name: B\nurgency: 普通\nwake: {wake}\nstatus: 未读\ncreated: 2026-12-06 10:00\ndeadline: 2999-01-01 00:00\n{ch}---\nnote {n}\n")).unwrap();
+            store.write_letter(&mut l).unwrap();
+        };
+        put("quiet", false, &ch);
+        put("named", true, &ch);
+        put("plain", false, "");
+        let ids = |v: Vec<store::Letter>| {
+            let mut v: Vec<String> = v.into_iter().map(|l| l.id).collect();
+            v.sort();
+            v
+        };
+        let unread = || store.list(Some(b), true).unwrap();
+        assert_eq!(ids(without_held_back(unread())), vec!["named".to_string(), "plain".to_string()], "the quiet post is not handed over");
+        let inbox = crate::ops::inbox(&store, Some(b), false).unwrap();
+        assert_eq!(inbox["count"], 2, "nor listed as unread");
+        assert_eq!(crate::ops::inbox(&store, Some(b), true).unwrap()["count"], 3, "but there with all");
+        let posts = posts(&store, Some(&id), 10, None).unwrap();
+        let mut held: Vec<(String, bool)> = posts["posts"].as_array().unwrap().iter().map(|p| (p["body"].as_str().unwrap().to_string(), p["to"][0]["held"].as_bool().unwrap())).collect();
+        held.sort();
+        assert_eq!(held, vec![("note named".to_string(), false), ("note quiet".to_string(), true)], "the channel shows the quiet copy as kept, not handed over");
+        // the user sets the team to reach every member: the waiting copy is handed over too
+        crate::teams::change(|bk| bk.set_rules(&id, crate::teams::Rules { channel: crate::teams::CHANNEL_ALL.into(), ..Default::default() })).unwrap();
+        assert_eq!(without_held_back(unread()).len(), 3);
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

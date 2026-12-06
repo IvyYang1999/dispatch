@@ -46,13 +46,18 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    to the one or two members a thing concerns with `dispatch_send`: that is
    the default. Post to the team's channel with `dispatch_post` (without
    MCP, `dispatch post <team> "<text>" -m <member>`) only what every member
-   needs (a decision, a change others build on), never a status update:
-   every member reads a post, and only the members you mention are woken;
-   the others read it the next time they speak. `dispatch_channel` shows what the team posted, and
-   `dispatch_context` on a member gives its latest rounds, on this machine
-   or another (only the ones since you last looked; `all` for all of them):
-   read those before asking a teammate what it is doing. Every read is noted,
-   and the user sees who read whom on each session's page.
+   needs (a decision, a change others build on), never a status update,
+   and mention the members who must act on it: they are woken. Each team's
+   `rules` say what the user lets its members do: whether a post reaches
+   the others the next time they speak or only the members it names (the
+   default), whether messages between members skip the review window, and
+   whether members read each other's latest rounds. `dispatch_channel` shows
+   what the team posted: read it when you need to catch up. When the team
+   allows it, `dispatch_context` on a member gives its latest rounds, on
+   this machine or another (only the ones since you last looked; `all` for
+   all of them): read those before asking a teammate what it is doing.
+   Every read is noted, and the user sees who read whom on each session's
+   page.
 2. Locate the recipient with `dispatch_find` (a few words: a name, a project
    or folder, a word from its title, `codex`; every word must match) or
    `dispatch_sessions`. `dispatch_find` searches sessions of any age on every

@@ -260,15 +260,16 @@ fn round_at(r: &crate::transcript::Round) -> Option<chrono::DateTime<chrono::Fix
     r.user.iter().chain(r.replies.iter()).filter_map(|t| t.at.as_deref()).filter_map(|a| chrono::DateTime::parse_from_rfc3339(a).ok()).max()
 }
 
-/// `context`, for `reader` (a member key: `teams::member_key`). A teammate of the reader shares
-/// its latest rounds unless it shares nothing; of those, only the ones newer than what this
-/// reader was last handed, unless `all`.
+/// `context`, for `reader` (a member key: `teams::member_key`). A teammate of the reader, in a
+/// team that lets its members read each other's rounds (`teams::Rules::rounds`), shares its
+/// latest rounds unless it shares nothing; of those, only the ones newer than what this reader
+/// was last handed, unless `all`.
 pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
     let host = s.host.as_ref().map(|h| h.id.as_str());
     let own = level(&s.id, host);
     let target = crate::teams::key_of(s);
     let teams = match reader {
-        Some(r) if own != "none" => crate::teams::load().shared(r, &target),
+        Some(r) if own != "none" => crate::teams::load().rounds_between(r, &target),
         _ => vec![],
     };
     let lvl = if teams.is_empty() { own } else { "rounds" };
@@ -539,6 +540,14 @@ mod tests {
         std::fs::write(&file, round(1) + &round(2) + &round(3)).unwrap();
         assert_eq!(texts(&context_for(&s, Some(reader), false)), ["QUESTION_3"], "only the new round");
         assert_eq!(texts(&context_for(&s, Some(reader), true)), ["QUESTION_1", "QUESTION_2", "QUESTION_3"], "all of them when asked");
+
+        // a team the user set not to share rounds: its members get what anyone gets
+        let id = crate::teams::load().teams[0].id.clone();
+        crate::teams::change(|b| b.set_rules(&id, crate::teams::Rules { rounds: false, ..Default::default() })).unwrap();
+        let closed = context_for(&s, Some(reader), true);
+        assert_eq!(closed["share"], "basic");
+        assert!(closed.get("rounds").is_none() && closed.get("team").is_none(), "{closed}");
+        crate::teams::change(|b| b.set_rules(&id, crate::teams::Rules::default())).unwrap();
 
         set_level(&s.id, None, "none").unwrap();
         let none = context_for(&s, Some(reader), true);

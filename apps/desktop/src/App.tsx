@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type ReadEntry, type ReadSide, type Session, type SessionPageData, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type ReadEntry, type ReadSide, RULES_DEFAULT, type Session, type SessionPageData, type TeamRules, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -2649,7 +2649,16 @@ function TeamComposer({ team, onPosted }: { team: Team; onPosted: () => void }) 
         </span>
         <button className="btn btn--primary btn--small" disabled={!text.trim() || busy} onClick={post}>{t('teams.channel.post')}</button>
       </div>
-      <div className="tchan__foot">{note ?? (named.length ? t('teams.channel.willWake', { list: join(reachable.filter((m) => named.includes(m.key)).map((m) => plain(m.session?.name ?? m.name))) }) : t('teams.channel.noWake'))}</div>
+      <div className="tchan__foot">
+        {note ??
+          (() => {
+            // what becomes of the members a post does not name is the team's rule
+            const toAll = team.rules?.channel === 'all'
+            const woken = join(reachable.filter((m) => named.includes(m.key)).map((m) => plain(m.session?.name ?? m.name)))
+            if (named.length) return t(toAll ? 'teams.channel.willWake' : 'teams.channel.willWakeNamed', { list: woken })
+            return t(toAll ? 'teams.channel.noWake' : 'teams.channel.noWakeNamed')
+          })()}
+      </div>
     </div>
   )
 }
@@ -2949,7 +2958,75 @@ function TeamAboutForm({ team, onSaved, onPicture }: { team: Team; onSaved: () =
   )
 }
 
-type TeamTab = 'activity' | 'members' | 'about'
+/** What a team lets its members do with each other. Each choice is saved as it is made and
+ *  goes to the paired machines with the team. */
+function TeamRulesForm({ team, onSaved }: { team: Team; onSaved: () => void }) {
+  useLang()
+  const rules: TeamRules = { ...RULES_DEFAULT, ...(team.rules ?? {}) }
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const set = async (change: Partial<TeamRules>) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await api.teamRules(team.id, { ...rules, ...change })
+      setNote({ ok: true, text: t('teams.rules.saved') })
+      onSaved()
+    } catch (e) {
+      setNote({ ok: false, text: String(e) })
+    }
+    setBusy(false)
+  }
+  const rows: { name: string; sub: string; options: { on: boolean; label: string; pick: () => void }[] }[] = [
+    {
+      name: t('teams.rules.review'),
+      sub: t(rules.skip_review ? 'teams.rules.review.skipSub' : 'teams.rules.review.askSub'),
+      options: [
+        { on: rules.skip_review, label: t('teams.rules.review.skip'), pick: () => set({ skip_review: true }) },
+        { on: !rules.skip_review, label: t('teams.rules.review.ask'), pick: () => set({ skip_review: false }) },
+      ],
+    },
+    {
+      name: t('teams.rules.rounds'),
+      sub: t(rules.rounds ? 'teams.rules.rounds.onSub' : 'teams.rules.rounds.offSub'),
+      options: [
+        { on: rules.rounds, label: t('teams.rules.rounds.on'), pick: () => set({ rounds: true }) },
+        { on: !rules.rounds, label: t('teams.rules.rounds.off'), pick: () => set({ rounds: false }) },
+      ],
+    },
+    {
+      name: t('teams.rules.channel'),
+      sub: t(rules.channel === 'all' ? 'teams.rules.channel.allSub' : 'teams.rules.channel.namedSub'),
+      options: [
+        { on: rules.channel !== 'all', label: t('teams.rules.channel.named'), pick: () => set({ channel: 'named' }) },
+        { on: rules.channel === 'all', label: t('teams.rules.channel.all'), pick: () => set({ channel: 'all' }) },
+      ],
+    },
+  ]
+  return (
+    <div className="tp__body">
+      <div className="card tp__rules">
+        {rows.map((r) => (
+          <div key={r.name} className="host">
+            <div className="host__who">
+              <span className="host__name">{r.name}</span>
+              <span className="host__found host__found--wrap">{r.sub}</span>
+            </div>
+            <span className="seg">
+              {r.options.map((o) => (
+                <button key={o.label} data-active={o.on || undefined} disabled={busy} onClick={() => !o.on && o.pick()}>{o.label}</button>
+              ))}
+            </span>
+          </div>
+        ))}
+      </div>
+      {note && <span className="tp__saved tp__rulesnote" data-err={!note.ok || undefined}>{note.text}</span>}
+      <div className="teams__note">{t('teams.rules.sync')}</div>
+    </div>
+  )
+}
+
+type TeamTab = 'activity' | 'members' | 'rules' | 'about'
 
 /** A team's own page: what went on in it, who is in it, and what it is for. */
 function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: { id: string; onBack: () => void; onCompose: (to?: string) => void; onOpenPage: (id: string) => void; onFeedPick: (dispatchId: string) => void; onChanged: () => void }) {
@@ -3010,6 +3087,7 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
   const tabs: { key: TeamTab; label: string; n?: number }[] = [
     { key: 'activity', label: t('teams.page.tab.activity') },
     { key: 'members', label: t('teams.page.tab.members'), n: team?.members.length },
+    { key: 'rules', label: t('teams.page.tab.rules') },
     { key: 'about', label: t('teams.page.tab.about') },
   ]
   return (
@@ -3080,6 +3158,7 @@ function TeamPage({ id, onBack, onCompose, onOpenPage, onFeedPick, onChanged }: 
               </div>
             </div>
           )}
+          {tab === 'rules' && <TeamRulesForm key={team.id} team={team} onSaved={() => { load(); onChanged() }} />}
           {tab === 'about' && <TeamAboutForm key={team.id} team={team} onSaved={load} onPicture={() => setPicturing(true)} />}
         </div>
       )}

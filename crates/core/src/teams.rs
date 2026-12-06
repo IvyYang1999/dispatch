@@ -8,11 +8,16 @@
 //! it is one member all the same (`distinct`). When a session is gone its member stays
 //! in the list, shown as gone, until the user takes it out or puts another session in.
 //!
-//! What being in a team means:
+//! What being in a team means, as its rules say (`Rules`; the user sets them per team, in the
+//! app):
 //!
 //! - members write to each other without the review window (`review::needed`): making a team
-//!   is the user saying so for every pair in it, in both directions. Whether such a message
-//!   counts as the user's own word is another matter (`send::users_word`);
+//!   is the user saying so for every pair in it, in both directions, unless its rules say its
+//!   messages are reviewed. Whether such a message counts as the user's own word is another
+//!   matter (`send::users_word`);
+//! - members read each other's latest rounds (`share::context_for`), unless its rules say not;
+//! - a channel post is pushed only to the members it names, unless its rules say to every
+//!   member (`channel`);
 //! - a member is told who its teammates are and finds them first (`ops::whoami`, `ops::find`).
 //!
 //! Only the user makes or changes a team, in the app: a session that could put itself into
@@ -61,10 +66,92 @@ pub struct Team {
     /// The team's picture, when the user picked one: else its initial on a color of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<Picture>,
+    /// What the user lets its members do with each other; written only when it is not the
+    /// default. A machine on an older version keeps it (`rest`) and goes by its own defaults.
+    #[serde(default, skip_serializing_if = "Rules::is_default")]
+    pub rules: Rules,
     /// What a newer version keeps about a team, kept as it is: a machine that does not know it
     /// yet hands it on unchanged instead of dropping it.
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Team {
+    /// Whether this member is in it (by its session id, from whichever machine).
+    pub fn has(&self, key: &str) -> bool {
+        self.members.iter().any(|m| same(&m.key, key))
+    }
+}
+
+/// A channel post goes to the members it names only; the others read the channel when they
+/// need it (`dispatch_channel`).
+pub const CHANNEL_NAMED: &str = "named";
+/// A channel post goes to every member: the ones it does not name get it the next time they speak.
+pub const CHANNEL_ALL: &str = "all";
+
+/// What the user lets the members of one team do with each other. A team nobody set them for
+/// has the defaults: members write to each other without the review window and read each
+/// other's latest rounds, and a channel post is pushed only to the members it names.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rules {
+    /// Messages between members go without the review window (`review::needed`). Off, they
+    /// are reviewed as any other message is.
+    #[serde(default = "on")]
+    pub skip_review: bool,
+    /// Members read each other's latest rounds (`share::context_for`), unless one shares
+    /// nothing. Off, each shares with them what it shares with any session.
+    #[serde(default = "on")]
+    pub rounds: bool,
+    /// Who a channel post is pushed to: `CHANNEL_NAMED` or `CHANNEL_ALL`.
+    #[serde(default = "named")]
+    pub channel: String,
+    /// What a newer version keeps in a team's rules, handed on as it is.
+    #[serde(flatten)]
+    pub rest: serde_json::Map<String, serde_json::Value>,
+}
+
+fn on() -> bool {
+    true
+}
+
+fn named() -> String {
+    CHANNEL_NAMED.into()
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules { skip_review: true, rounds: true, channel: CHANNEL_NAMED.into(), rest: Default::default() }
+    }
+}
+
+impl Rules {
+    pub fn is_default(&self) -> bool {
+        *self == Rules::default()
+    }
+
+    /// Whether a post reaches every member, not only the ones it names.
+    pub fn pushes_all(&self) -> bool {
+        self.channel == CHANNEL_ALL
+    }
+
+    fn clean(self) -> Result<Rules> {
+        if self.channel != CHANNEL_NAMED && self.channel != CHANNEL_ALL {
+            return Err(anyhow!("a team's channel goes to `{CHANNEL_NAMED}` or `{CHANNEL_ALL}`, not `{}`", self.channel));
+        }
+        Ok(self)
+    }
+
+    /// The rules in plain words, for a member (`dispatch_whoami`).
+    pub fn for_members(&self) -> String {
+        let review = if self.skip_review { "Messages between members go without the user's review." } else { "Messages between members wait for the user's review, as any message does." };
+        let rounds = if self.rounds { "Members read each other's latest rounds (dispatch_context)." } else { "Members do not read each other's latest rounds: each shares what it shares with any session." };
+        let channel = if self.pushes_all() {
+            "A channel post reaches every member: the ones it names are woken, the others read it the next time they speak."
+        } else {
+            "A channel post reaches only the members it names, who are woken; the others are not handed it, and read the channel (dispatch_channel) when they need to."
+        };
+        format!("{review} {rounds} {channel}")
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,7 +350,35 @@ impl Book {
 
     /// Whether two different members are in one team.
     pub fn together(&self, a: &str, b: &str) -> bool {
-        !same(a, b) && self.teams.iter().any(|t| t.members.iter().any(|m| same(&m.key, a)) && t.members.iter().any(|m| same(&m.key, b)))
+        !same(a, b) && self.teams.iter().any(|t| t.has(a) && t.has(b))
+    }
+
+    /// Whether `a` may write to `b` without the review window: a team has them both and lets
+    /// its members (`Rules::skip_review`). Each team is a grant of its own: one that reviews
+    /// its messages takes nothing away that another gives.
+    pub fn writes_unseen(&self, a: &str, b: &str) -> bool {
+        !same(a, b) && self.teams.iter().any(|t| t.rules.skip_review && t.has(a) && t.has(b))
+    }
+
+    /// The names of the teams that let `a` read `b`'s latest rounds (`Rules::rounds`).
+    pub fn rounds_between(&self, a: &str, b: &str) -> Vec<String> {
+        if same(a, b) {
+            return vec![];
+        }
+        self.teams.iter().filter(|t| t.rules.rounds && t.has(a) && t.has(b)).map(|t| t.name.clone()).collect()
+    }
+
+    /// Whether a post to this team reaches every member. A team this machine does not know
+    /// (gone, or not here yet) goes by the default: the members a post names only.
+    pub fn pushes_all(&self, team: &str) -> bool {
+        self.team(team).map(|t| t.rules.pushes_all()).unwrap_or(false)
+    }
+
+    /// Set what a team lets its members do with each other.
+    pub fn set_rules(&mut self, id: &str, rules: Rules) -> Result<()> {
+        let rules = rules.clean()?;
+        self.team_mut(id)?.rules = rules;
+        Ok(())
     }
 
     /// The names of the teams two different members are both in.
@@ -815,6 +930,45 @@ mod tests {
         assert_eq!(read.teams[0].rest["folders"]["|"], "/code/shop");
         let again: Book = serde_json::from_str(&serde_json::to_string(&from_wire(&to_wire(&read, "air"), "mini")).unwrap()).unwrap();
         assert_eq!(again.teams[0].rest, read.teams[0].rest);
+    }
+
+    /// A team's rules: the defaults are written nowhere; each one changes only its own grant;
+    /// they go to the other machine with the team; a newer version's rule is kept.
+    #[test]
+    fn a_teams_rules_decide_review_rounds_and_the_channel_for_it_alone() {
+        let mut book = Book::default();
+        let shop = book.create("Shop", vec![member("|a"), member("mini|b")]).unwrap();
+        let docs = book.create("Docs", vec![member("|a"), member("|c")]).unwrap();
+        assert!(book.writes_unseen("|a", "mini|b") && book.writes_unseen("mini|b", "|a"));
+        assert_eq!(book.rounds_between("|a", "|c"), vec!["Docs".to_string()]);
+        assert!(!book.pushes_all(&shop), "by default a post goes to the members it names");
+        assert!(!book.pushes_all("t-none"));
+        let plain = serde_json::to_string(&book.team(&shop).unwrap()).unwrap();
+        assert!(!plain.contains("rules"), "the defaults are not written: {plain}");
+        let strict = Rules { skip_review: false, rounds: false, channel: CHANNEL_ALL.into(), ..Default::default() };
+        book.set_rules(&shop, strict.clone()).unwrap();
+        assert!(!book.writes_unseen("|a", "mini|b"), "Shop reviews its messages");
+        assert!(book.together("|a", "mini|b"), "and they are still teammates");
+        assert!(book.rounds_between("|a", "mini|b").is_empty());
+        assert!(book.pushes_all(&shop));
+        assert!(book.writes_unseen("|a", "|c") && book.rounds_between("|c", "|a") == vec!["Docs".to_string()], "Docs is as it was");
+        // a pair in both teams: Docs still lets them
+        book.add(&docs, member("mini|b")).unwrap();
+        assert!(book.writes_unseen("|a", "mini|b"));
+        assert_eq!(book.rounds_between("mini|b", "|a"), vec!["Docs".to_string()]);
+        assert!(book.set_rules(&shop, Rules { channel: "everyone".into(), ..Default::default() }).is_err());
+        assert!(book.set_rules("t-none", Rules::default()).is_err());
+        // to the other machine and back
+        let there = from_wire(&to_wire(&book, "air"), "mini");
+        assert_eq!(there.team(&shop).unwrap().rules, strict);
+        // a rule a newer version adds is kept, and a book that predates rules reads as the defaults
+        let newer = r#"{"teams":[{"id":"t-1","name":"Shop","members":[],"rules":{"channel":"all","files":"none"}},{"id":"t-2","name":"Old","members":[]}],"updated":5}"#;
+        let read: Book = serde_json::from_str(newer).unwrap();
+        assert!(read.teams[0].rules.pushes_all() && read.teams[0].rules.skip_review && read.teams[0].rules.rounds);
+        assert_eq!(read.teams[0].rules.rest["files"], "none");
+        assert!(serde_json::to_string(&read).unwrap().contains("\"files\":\"none\""));
+        assert!(read.teams[1].rules.is_default());
+        assert!(strict.for_members().contains("wait for the user's review") && Rules::default().for_members().contains("only the members it names"));
     }
 
     #[test]

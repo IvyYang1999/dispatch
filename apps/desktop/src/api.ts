@@ -403,10 +403,24 @@ export interface TeamMember {
   session: Session | null
 }
 /** Sessions the user put together: they message each other without the review window. */
+/** What a team lets its members do with each other (`teams::Rules`). Fields a newer version
+ *  adds are kept as they are and sent back unchanged. */
+export interface TeamRules {
+  /** Messages between members go without the review window. */
+  skip_review: boolean
+  /** Members read each other's latest rounds. */
+  rounds: boolean
+  /** Who a channel post is pushed to: the members it names, or every member. */
+  channel: 'named' | 'all'
+  [more: string]: unknown
+}
+export const RULES_DEFAULT: TeamRules = { skip_review: true, rounds: true, channel: 'named' }
 export interface Team {
   id: string
   name: string
   created: number
+  /** None from an older core: the defaults. */
+  rules?: TeamRules
   /** One line on what it is for; empty until the user writes one. */
   about?: string
   /** What every member should know; members are given it with their teams. */
@@ -611,6 +625,7 @@ export const api = {
   teamCreate: (name: string, members: { key: string; name: string }[]) => invoke<string>('team_create', { name, members }),
   teamRename: (id: string, name: string) => invoke<void>('team_rename', { id, name }),
   teamDescribe: (id: string, about: string, brief: string) => invoke<void>('team_describe', { id, about, brief }),
+  teamRules: (id: string, rules: TeamRules) => invoke<void>('team_rules', { id, rules }),
   teamPicture: (id: string, picture: TeamPicture) => invoke<void>('team_picture', { id, picture }),
   /** The system's emoji panel: what is picked goes into the focused field. */
   emojiPalette: () => invoke<void>('emoji_palette'),
