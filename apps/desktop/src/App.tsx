@@ -689,9 +689,17 @@ const passes = (th: Thread, f: Filter) => f === 'all' || (f === 'failed' ? th.at
 function NeedsYou({ threads, onPick, act }: { threads: Thread[]; onPick: (key: string) => void; act: (f: () => Promise<unknown>) => void }) {
   useLang()
   const [waits, setWaits] = useState<WaitItem[]>([])
+  const [claudeMode, setClaudeMode] = useState<'type' | 'open'>('open')
   const [all, setAll] = useState(false)
   useEffect(() => {
-    const load = () => api.waitList().then((w) => setWaits(w.waiting.filter((x) => x.why))).catch(() => {})
+    const load = () =>
+      api
+        .waitList()
+        .then((w) => {
+          setWaits(w.waiting.filter((x) => x.why))
+          setClaudeMode(w.claude_mode ?? 'open')
+        })
+        .catch(() => {})
     load()
     const h = setInterval(load, 5000)
     const un = listen('dispatch:changed', () => load())
@@ -721,9 +729,9 @@ function NeedsYou({ threads, onPick, act }: { threads: Thread[]; onPick: (key: s
     items.push({
       key: `wait-${w.letter_id}`,
       title: t('need.open', { name: plain(w.session.name) }),
-      sub: `${t('need.from', { name: plain(w.from_name) })} · ${t(`need.why.${w.why ?? 'manual'}` as const)}`,
+      sub: `${t('need.from', { name: plain(w.from_name) })} · ${w.why === 'type' && claudeMode === 'type' ? t('need.why.wake') : t(`need.why.${w.why ?? 'manual'}` as const)}`,
       kind: 'queued',
-      button: t('action.open'),
+      button: w.why === 'type' && claudeMode === 'type' ? t('action.wake') : t('action.open'),
       press: () => act(() => api.waitOpen(w.session.id)),
     })
   }
@@ -2348,6 +2356,27 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
                 ))}
               </span>
             </div>
+            {st?.wake_claude_here && (
+              <div className="host">
+                <div className="host__who">
+                  <span className="host__name">{t('settings.wakeClaude')}</span>
+                  <span className="host__found host__found--wrap">{t('settings.wakeClaudeShort')}</span>
+                  {st.wake_claude === 'type' && (
+                    <span className="host__found host__found--wrap">
+                      {st.can_type ? t('settings.wakeClaudeAllowed') : t('settings.wakeClaudeAccess')}{' '}
+                      {!st.can_type && (
+                        <button className="btn btn--small" onClick={() => run('allow-typing', async () => { await api.allowTyping() })}>{t('settings.wakeClaudeAllow')}</button>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <span className="seg">
+                  {(['type', 'open'] as const).map((m) => (
+                    <button key={m} data-active={(st.wake_claude ?? 'type') === m || undefined} onClick={() => run('wake-claude', async () => { await api.setWakeClaude(m) })}>{t(m === 'type' ? 'settings.wakeClaudeType' : 'settings.wakeClaudeOpen')}</button>
+                  ))}
+                </span>
+              </div>
+            )}
             <div className="host">
               <div className="host__who">
                 <span className="host__name">{t('settings.notify')}</span>

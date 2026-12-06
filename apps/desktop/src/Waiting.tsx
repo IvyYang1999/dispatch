@@ -27,6 +27,7 @@ export function Waiting() {
   useLang()
   const [list, setList] = useState<WaitItem[]>([])
   const [mode, setMode] = useState('auto')
+  const [claudeMode, setClaudeMode] = useState<'type' | 'open'>('open')
   const [note, setNote] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const bar = useRef<HTMLDivElement>(null)
@@ -38,6 +39,7 @@ export function Waiting() {
       const r = await api.waitList()
       setList(r.waiting)
       setMode(r.mode)
+      setClaudeMode(r.claude_mode ?? 'open')
     } catch (e) {
       setNote(String(e))
     }
@@ -88,6 +90,8 @@ export function Waiting() {
       <div className="wait__body" ref={body}>
         {all.map((g) => {
           const first = g.items[0]
+          // a Claude app session that is not running: Wake types a line in it for the user
+          const wakes = first.why === 'type' && claudeMode === 'type'
           const from = first.from_host_name ? `${plain(first.from_name)} @ ${first.from_host_name}` : plain(first.from_name)
           return (
             <div key={g.session.id} className="wait__row">
@@ -99,11 +103,11 @@ export function Waiting() {
                   {' · '}
                   {ago(Date.parse(first.since))}
                 </span>
-                <span className="wait__sub wait__why">{t(`wait.why.${first.why ?? 'ask'}` as const)}</span>
+                <span className="wait__sub wait__why">{wakes ? t('wait.why.wake') : t(`wait.why.${first.why ?? 'ask'}` as const)}</span>
               </div>
               <button className="btn btn--primary btn--small btn--with-icon" disabled={busy !== null} onClick={() => open(g)}>
                 <Icon name="open" size={13} />
-                {t('review.open')}
+                {busy === g.session.id && wakes ? t('wait.waking') : wakes ? t('wait.wake') : t('review.open')}
               </button>
             </div>
           )

@@ -191,6 +191,12 @@ export interface SetupStatus {
   codex_plugin?: boolean
   /** A message waiting for its session to be opened: auto (remind, open it when nobody is here), ask, off. */
   wake: 'auto' | 'ask' | 'off'
+  /** A Claude app session that is not running: Wake opens it and types a line in it (type, macOS), or only opens it (open). */
+  wake_claude?: 'type' | 'open'
+  /** This machine can wake one by typing (macOS). */
+  wake_claude_here?: boolean
+  /** macOS lets Dispatch type into the Claude app (Accessibility). */
+  can_type?: boolean
   /** What a session here shares with other sessions when nothing was chosen for it. */
   share_default?: ShareLevel
   /** Grok bots here share their recent questions and latest rounds (off by default). */
@@ -610,13 +616,15 @@ export const api = {
   setReview: (mode: 'off' | 'new' | 'all') => invoke<ReviewSettings>('set_review', { mode }),
   setUsersWord: (mode: 'reviewed' | 'trusted' | 'never') => invoke<{ mode: string }>('set_users_word', { mode }),
   reviewForget: () => invoke<ReviewSettings>('review_forget'),
-  waitList: () => invoke<{ mode: string; waiting: WaitItem[] }>('wait_list'),
+  waitList: () => invoke<{ mode: string; claude_mode?: 'type' | 'open'; waiting: WaitItem[] }>('wait_list'),
   waitOpen: (id: string) => invoke<OpenResult>('wait_open', { id }),
   waitDismiss: () => invoke<void>('wait_dismiss'),
   backgroundList: () => invoke<BackgroundList>('background_list'),
   handBack: (id: string) => invoke<{ id: string; was_running: boolean; released: boolean; text: string }>('hand_back', { id }),
   handBackUndo: (id: string) => invoke<void>('hand_back_undo', { id }),
   setWake: (mode: 'auto' | 'ask' | 'off') => invoke<string>('set_wake', { mode }),
+  setWakeClaude: (mode: 'type' | 'open') => invoke<string>('set_wake_claude', { mode }),
+  allowTyping: () => invoke<boolean>('allow_typing'),
   setShareDefault: (level: ShareLevel) => invoke<string>('set_share_default', { level }),
   setShareGrok: (on: boolean) => invoke<boolean>('set_share_grok', { on }),
   shareSet: (id: string, level: ShareLevel) => invoke<string>('share_set', { id, level }),

@@ -32,6 +32,7 @@ use tauri_plugin_notification::NotificationExt;
 
 mod cli_sync;
 mod icons;
+mod nudge;
 
 const TRAY_ID: &str = "main";
 const RECENT_IN_TRAY: usize = 6;
@@ -103,6 +104,17 @@ struct Waits {
     failed: Mutex<HashSet<String>>,
     /// Codex threads the app is running in the background now.
     running: std::sync::Arc<Mutex<std::collections::HashMap<String, BackgroundRun>>>,
+    /// Claude app sessions being woken now (`nudge`): pressing Wake again waits for that.
+    waking: Mutex<HashSet<String>>,
+}
+
+/// How the reminder wakes a Claude app session here: `type` only on macOS.
+fn claude_mode() -> &'static str {
+    if cfg!(target_os = "macos") {
+        wake::claude_mode()
+    } else {
+        "open"
+    }
 }
 
 /// A Codex thread the app is running in the background: what the user sees of it, and the
@@ -164,31 +176,55 @@ async fn wait_list(app: AppHandle) -> Result<Value, String> {
             Some(w)
         })
         .collect();
-    Ok(json!({ "mode": mode, "waiting": need }))
+    Ok(json!({ "mode": mode, "claude_mode": claude_mode(), "waiting": need }))
 }
 
 /// Open a waiting session from the reminder, in front: the user asked for it. A Claude app
-/// session takes its messages only once someone types in it, so opening it is all the reminder
-/// can do: its copies are put away, and when nothing else needs the user the reminder goes,
-/// leaving the session in front to type in.
+/// session takes its messages only once someone types in it: with Wake (`claude_mode` type)
+/// Dispatch types a line in it for the user (`nudge`), and its copies are put away; when
+/// nothing else needs the user the reminder goes. Without the Accessibility permission macOS
+/// is asked to show its window, the session is only opened and the reminder stays, to press
+/// Wake again. When it is only opened, its senders are told the user opened it.
 #[tauri::command]
 async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
-    let v = open_session(id.clone()).await?;
+    if app.state::<Waits>().waking.lock().map(|w| w.contains(&id.to_lowercase())).unwrap_or(false) {
+        return Ok(json!({ "kind": "note", "note": t("wake.under_way") }));
+    }
+    let sid = id.clone();
+    let (waits, name) = blocking(move || {
+        let store = Store::open();
+        let name = wake::waiting(&store).iter().find(|w| w["session"]["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(&sid))).and_then(|w| w["session"]["name"].as_str().map(str::to_string)).unwrap_or_default();
+        Ok((wake::waiting_for_a_turn(&store, &sid), name))
+    })
+    .await?;
+    let typing = !waits.is_empty() && claude_mode() == "type";
+    let can_type = typing && nudge::trusted(true);
+    let mut v = open_session(id.clone()).await?;
     // opened by the user now: no longer one the app could not open
     if let Ok(mut f) = app.state::<Waits>().failed.lock() {
         f.retain(|s| !s.eq_ignore_ascii_case(&id));
     }
+    let sid = id.clone();
     let typed = blocking(move || {
         let store = Store::open();
-        let typed = wake::waiting_for_a_turn(&store, &id);
-        wake::opened(&store, &id, "user");
-        if !typed.is_empty() {
+        let typed = wake::waiting_for_a_turn(&store, &sid);
+        wake::opened(&store, &sid, "user");
+        if !typed.is_empty() && (!typing || can_type) {
             wake::put_off(&store, &typed).map_err(err)?;
+        }
+        if !typed.is_empty() && !can_type {
+            let _ = ops::notify_opened(&store, &typed);
         }
         Ok(typed)
     })
     .await?;
-    if !typed.is_empty() && nothing_else_needs_you(&app) {
+    if !typed.is_empty() && can_type {
+        start_waking(&app, &id, &name, typed.clone());
+        v["note"] = json!(t("wake.under_way"));
+    } else if !typed.is_empty() && typing {
+        v["note"] = json!(t("wake.need_access"));
+    }
+    if !typed.is_empty() && (!typing || can_type) && nothing_else_needs_you(&app) {
         if let Some(w) = app.get_webview_window(WAIT_WINDOW) {
             let _ = w.hide();
         }
@@ -197,6 +233,69 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     let _ = app.emit("wait:changed", ());
     let _ = app.emit("dispatch:changed", ());
     Ok(v)
+}
+
+/// Wake a Claude app session the user just opened: type the line in it (`nudge`), then
+/// watch for the session to take these copies. When it has not within 40 seconds, its senders
+/// are told the user opened it, and the user is told to type in it.
+fn start_waking(app: &AppHandle, id: &str, name: &str, typed: Vec<String>) {
+    let key = id.to_lowercase();
+    if let Ok(mut w) = app.state::<Waits>().waking.lock() {
+        w.insert(key.clone());
+    }
+    let (app, id, name) = (app.clone(), id.to_string(), name.to_string());
+    std::thread::spawn(move || {
+        let result = nudge::type_line(&t("wake.typed_line"));
+        let store = Store::open();
+        let detail = match &result {
+            Ok(()) => "user".to_string(),
+            Err(e) => format!("failed: {e}"),
+        };
+        for l in &typed {
+            let _ = store.append_run(l, "wake", "typed", &detail);
+        }
+        let waits = |store: &Store| store.list(Some(&id), true).map(|ls| ls.iter().any(|l| typed.iter().any(|i| i.eq_ignore_ascii_case(&l.id)))).unwrap_or(true);
+        let taken = result.is_ok() && {
+            let start = Instant::now();
+            loop {
+                if !waits(&store) {
+                    break true;
+                }
+                if start.elapsed() > Duration::from_secs(40) {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        };
+        if !taken {
+            let _ = ops::notify_opened(&store, &typed);
+            let _ = app.notification().builder().title(t("wake.failed_title").replace("{name}", &name)).body(t("wake.failed")).show();
+        }
+        if let Ok(mut w) = app.state::<Waits>().waking.lock() {
+            w.remove(&key);
+        }
+        forget_feed(&app);
+        let _ = app.emit("wait:changed", ());
+        let _ = app.emit("dispatch:changed", ());
+    });
+}
+
+/// How the reminder wakes a Claude app session: `type` (Wake types a line in it) or `open`.
+#[tauri::command]
+async fn set_wake_claude(mode: String) -> Result<String, String> {
+    blocking(move || wake::set_claude_mode(&mode).map(str::to_string).map_err(err)).await
+}
+
+/// Ask macOS to let Dispatch type into the Claude app: macOS shows its window, and System
+/// Settings opens at Accessibility. Whether it is allowed already.
+#[tauri::command]
+fn allow_typing() -> bool {
+    let ok = nudge::trusted(true);
+    #[cfg(target_os = "macos")]
+    if !ok {
+        let _ = open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    }
+    ok
 }
 
 /// Whether every copy the reminder would show is put away.
@@ -917,6 +1016,9 @@ async fn setup_status(app: AppHandle) -> Result<Value, String> {
             "review": review::mode(),
             "users_word": review::word_mode(),
             "wake": wake::mode(),
+            "wake_claude": claude_mode(),
+            "wake_claude_here": cfg!(target_os = "macos"),
+            "can_type": nudge::trusted(false),
             "share_default": dispatch_core::share::default_level(),
             "share_grok": dispatch_core::share::grok_rounds(),
             "review_trusted": review::trusted_count(&Store::open()),
@@ -2051,7 +2153,7 @@ pub fn run() {
             sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_rules, team_picture, emoji_palette, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
             peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
-            wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_share_default, set_share_grok, share_set
+            wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_wake_claude, allow_typing, set_share_default, set_share_grok, share_set
         ])
         .setup(|app| {
             let handle = app.handle().clone();

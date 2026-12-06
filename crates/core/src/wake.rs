@@ -46,6 +46,31 @@ pub fn mode() -> &'static str {
     }
 }
 
+/// What the reminder does for a Claude app session that is not running, which takes a message
+/// only once someone types in it: `type` (open it and type a line in it for the user, so it
+/// starts a turn and takes its messages; macOS) or `open` (only open it).
+pub fn claude_mode() -> &'static str {
+    match crate::settings::get("wake_claude").and_then(|v| v.as_str().map(str::to_string)).as_deref() {
+        Some("open") => "open",
+        _ => "type",
+    }
+}
+
+pub fn set_claude_mode(mode: &str) -> anyhow::Result<&'static str> {
+    let m = match mode {
+        "type" => "type",
+        "open" => "open",
+        other => return Err(anyhow::anyhow!("waking a Claude app session is type or open, not \"{other}\"")),
+    };
+    crate::settings::set("wake_claude", json!(m))?;
+    Ok(m)
+}
+
+/// Whether the user opened the session for this copy, from the reminder or the app.
+pub fn opened_by_user(runs: &[Run]) -> bool {
+    runs.iter().any(|r| r.action == "wake" && r.result == "opened" && r.detail == "user")
+}
+
 pub fn set_mode(mode: &str) -> anyhow::Result<&'static str> {
     let m = match mode {
         "auto" => "auto",

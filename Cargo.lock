@@ -1303,6 +1303,8 @@ name = "dispatch-desktop"
 version = "0.1.30"
 dependencies = [
  "anyhow",
+ "core-foundation 0.10.1",
+ "core-graphics",
  "dispatch-core",
  "objc2",
  "semver",

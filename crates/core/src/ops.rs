@@ -946,6 +946,32 @@ fn notify_among(store: &Store, letters: &[store::Letter], after_secs: i64) -> Re
     Ok(out)
 }
 
+/// Tell the sessions that wrote these copies that the user opened their recipient and it still
+/// has not taken them: a Claude app session that is not running starts a turn only once someone
+/// types in it. Without this the sender keeps telling its user to open a session the user
+/// already opened. Quiet (it starts no turn), once per message, and only to a sender on this
+/// machine (one elsewhere sees it in the copy's stage). Returns the notices sent.
+pub fn notify_opened(store: &Store, letter_ids: &[String]) -> Result<usize> {
+    let mut n = 0;
+    for c in store.list(None, false)?.iter().filter(|l| letter_ids.iter().any(|i| i.eq_ignore_ascii_case(&l.id))) {
+        if !store::pending(&c.status) || c.from_host.is_some() || c.from == NOTICE_FROM || send::is_person(&c.from) {
+            continue;
+        }
+        if store.runs(&c.id).iter().any(|r| r.action == "notice" && r.result == "opened") {
+            continue;
+        }
+        let target = match send::reply_target(&c.from) {
+            Ok(s) if s.harness != crate::model::Harness::Human => s,
+            _ => continue,
+        };
+        let text = t("notice.opened_untaken").replace("{to}", &c.to_name).replace("{id}", &short_id(&c.id)).replace("{t}", short_time(&store::time_text(c.deadline_at())));
+        let rep = send::send(store, send::Request { to: target, from: NOTICE_FROM.into(), from_name: "Dispatch".into(), text, urgency: store::urgency_stored("normal").to_string(), dispatch_id: Some(c.dispatch_id.clone()), wait: false, allow_resume: false, deadline: None, review: false, quiet: true, channel: None })?;
+        store.append_run(&c.id, "notice", "opened", &rep.letter_id)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// Whether the session that sent this copy is owed a notice now: it was sent from here by a
 /// session (not a person, not Dispatch itself), the turn it started was seen finished at least
 /// `after_secs` ago, nothing came back, and no notice was sent or ruled out before.
@@ -962,7 +988,7 @@ fn notice_due(store: &Store, c: &store::Letter, after_secs: i64) -> Result<bool>
         return Ok(false);
     }
     let runs = store.runs(&c.id);
-    if runs.iter().any(|r| r.action == "notice") {
+    if runs.iter().any(|r| r.action == "notice" && r.result != "opened") {
         return Ok(false);
     }
     // when it was first seen finished: `stage_of` writes that down for a copy on this machine;
@@ -1115,7 +1141,7 @@ fn stage_by_status(status: &str) -> (&'static str, &'static str) {
     }
 }
 
-const STAGE_KEYS: [&str; 28] = ["stage.wait_type", "stage.stopped", "stage.wait_open_codex", "stage.woken", "stage.review_asked", "stage.review_no_app", "stage.review_shown", "stage.review_closed", "stage.review_declined", "stage.review_expired", "stage.held", "stage.held_there", "stage.replied", "stage.finished", "stage.working", "stage.queued_after_turn", "stage.delivered_hook", "stage.delivered", "stage.queued_codex", "stage.failed", "stage.cancelled", "stage.queued", "stage.queued_until", "stage.wait_open", "stage.wait_turn_end", "stage.wait_speak", "stage.wait_codex", "stage.wait_peer"];
+const STAGE_KEYS: [&str; 29] = ["stage.wait_type", "stage.wait_type_opened", "stage.stopped", "stage.wait_open_codex", "stage.woken", "stage.review_asked", "stage.review_no_app", "stage.review_shown", "stage.review_closed", "stage.review_declined", "stage.review_expired", "stage.held", "stage.held_there", "stage.replied", "stage.finished", "stage.working", "stage.queued_after_turn", "stage.delivered_hook", "stage.delivered", "stage.queued_codex", "stage.failed", "stage.cancelled", "stage.queued", "stage.queued_until", "stage.wait_open", "stage.wait_turn_end", "stage.wait_speak", "stage.wait_codex", "stage.wait_peer"];
 
 /// Why a pending copy waits, from the recipient's state right now: the session is closed, busy
 /// (the hook hands it over when the turn ends), idle (its next turn), a Codex thread not on the
@@ -1241,6 +1267,8 @@ pub fn stage_of(store: &Store, c: &store::Letter) -> (String, String) {
     let key = if kind == "queued" {
         match waiting_key(c) {
             "stage.wait_open" if woken => "stage.woken",
+            // the sender can say the user already tried: opening it was not enough
+            "stage.wait_type" if crate::wake::opened_by_user(&runs) => "stage.wait_type_opened",
             k => k,
         }
     } else {
@@ -1281,6 +1309,10 @@ fn copy_json(store: &Store, c: &store::Letter, with_runs: bool) -> Value {
     }
     if let Some(ch) = &c.channel {
         v["channel"] = json!(ch);
+    }
+    // what its deadline does to it
+    if store::pending(&c.status) {
+        v["after_deadline"] = json!(t(if c.wake { "status.after_deadline" } else { "status.after_deadline_quiet" }));
     }
     if with_runs {
         v["runs"] = json!(runs);
@@ -1862,6 +1894,65 @@ mod tests {
         // once, and never a notice about a notice
         assert!(notify_unanswered_after(&s, 0).unwrap().is_empty());
         assert!(!notice_due(&s, &delivered, 0).unwrap() && !notice_due(&s, &notice, 0).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user opened a session that is not running and it still has not taken the message
+    /// (#44): the sender is told once, quietly, and the status says what the deadline does.
+    #[test]
+    fn the_sender_is_told_once_that_the_user_opened_its_recipient() {
+        use crate::store::{Letter, DELIVERED_INBOX, UNREAD};
+        let dir = std::env::temp_dir().join(format!("dispatch-opened-{}", uuid::Uuid::new_v4()));
+        let s = Store::at(dir.clone());
+        let mk = |status: &str, wake: bool| {
+            let mut l = Letter {
+                id: uuid::Uuid::new_v4().to_string(),
+                dispatch_id: uuid::Uuid::new_v4().to_string(),
+                from: "aaaaaaaa-1111-4222-8333-444455556666".into(),
+                from_name: "A".into(),
+                to: "bbbbbbbb-1111-4222-8333-444455556666".into(),
+                to_name: "B".into(),
+                urgency: "普通".into(),
+                wake,
+                status: status.into(),
+                created: crate::store::now_text(),
+                deadline: None,
+                to_harness: Some("claude".into()),
+                from_host: None,
+                from_host_name: None,
+                to_host: None,
+                to_host_name: None,
+                from_harness: Some("claude".into()),
+                signature: None,
+                review: None,
+                channel: None,
+                body: "make the share image".into(),
+                path: String::new(),
+            };
+            s.write_letter(&mut l).unwrap();
+            l
+        };
+        let waiting = mk(UNREAD, true);
+        let quiet = mk(UNREAD, false);
+        let taken = mk(DELIVERED_INBOX, true);
+        assert!(copy_json(&s, &waiting, false)["after_deadline"].as_str().is_some_and(|t| t.contains("dispatch_cancel")));
+        assert!(copy_json(&s, &quiet, false)["after_deadline"].is_string());
+        assert!(copy_json(&s, &taken, false)["after_deadline"].is_null(), "only while it waits");
+        s.append_run(&waiting.id, "wake", "opened", "user").unwrap();
+        assert!(crate::wake::opened_by_user(&s.runs(&waiting.id)));
+        let ids = vec![waiting.id.clone(), taken.id.clone()];
+        assert_eq!(notify_opened(&s, &ids).unwrap(), 1, "only the copy still waiting");
+        let notice = s.copies(&waiting.dispatch_id).unwrap().into_iter().find(|l| l.from == NOTICE_FROM).expect("the notice");
+        assert_eq!(notice.to, waiting.from);
+        assert!(!notice.wake && notice.body.contains(&short_id(&waiting.id)), "{}", notice.body);
+        assert!(!notice.body.contains("share image"), "not what was written");
+        assert_eq!(notify_opened(&s, &ids).unwrap(), 0, "once");
+        // it does not stand in for the notice about an unanswered turn later
+        s.append_run(&waiting.id, "inbox", "written", "").unwrap();
+        s.append_run(&waiting.id, "receipt", "completed", "").unwrap();
+        let mut w = waiting.clone();
+        s.set_status(&mut w, DELIVERED_INBOX).unwrap();
+        assert!(notice_due(&s, &w, 0).unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 
