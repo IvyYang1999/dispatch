@@ -98,7 +98,6 @@ const REVIEW_WINDOW: &str = "review";
 #[derive(Default)]
 struct Waits {
     current: Mutex<Vec<String>>,
-    dismissed: Mutex<HashSet<String>>,
     opened: Mutex<std::collections::HashMap<String, Instant>>,
     /// Sessions the app tried to open and could not.
     failed: Mutex<HashSet<String>>,
@@ -262,10 +261,12 @@ async fn wait_dismiss(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Kept in the settings until each copy no longer waits (`wake::put_off`), so neither a
+/// session that runs for a moment nor the app starting again brings the reminder back.
 fn put_off(app: &AppHandle) {
     let now = app.state::<Waits>().current.lock().map(|c| c.clone()).unwrap_or_default();
-    if let Ok(mut d) = app.state::<Waits>().dismissed.lock() {
-        d.extend(now);
+    if let Err(e) = wake::put_off(&Store::open(), &now) {
+        eprintln!("dispatch: putting the reminder away: {e:#}");
     }
 }
 
@@ -1707,9 +1708,6 @@ fn start_wake_watcher(app: AppHandle) {
                 let ids: Vec<String> = list.iter().filter_map(|w| w["letter_id"].as_str().map(str::to_string)).collect();
                 if ids != last {
                     let _ = app.emit("wait:changed", ());
-                    if let Ok(mut d) = app.state::<Waits>().dismissed.lock() {
-                        d.retain(|id| ids.contains(id));
-                    }
                 }
                 if let Ok(mut c) = app.state::<Waits>().current.lock() {
                     *c = ids.clone();
@@ -1815,7 +1813,11 @@ fn start_wake_watcher(app: AppHandle) {
                 }
                 // the reminder: only what the app could not take care of
                 let need: Vec<String> = list.iter().filter(|w| needs_you(&app, mode, w).is_some()).filter_map(|w| w["letter_id"].as_str().map(str::to_string)).collect();
-                let fresh = app.state::<Waits>().dismissed.lock().map(|d| need.iter().any(|id| !d.contains(id))).unwrap_or(true);
+                // what the user put away stays away until it no longer waits at all
+                let fresh = !need.is_empty() && {
+                    let off = wake::put_off_list(&store);
+                    need.iter().any(|id| !off.contains(&id.to_lowercase()))
+                };
                 let window = app.get_webview_window(WAIT_WINDOW);
                 let visible = window.as_ref().map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
                 if fresh && !visible {

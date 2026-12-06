@@ -83,6 +83,46 @@ pub fn set_handed_back(session_id: &str, on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The copies the user put the reminder away for (Later). Each stays put away until it no
+/// longer waits at all: taken, withdrawn or past its deadline. A session that runs for a moment
+/// drops its copy out of `waiting` and brings it back, and the app forgets what it held when it
+/// starts again: neither may bring the reminder back for it.
+pub fn put_off_list(store: &Store) -> Vec<String> {
+    let kept: Vec<String> = crate::settings::get("wake_put_off").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_lowercase)).collect())).unwrap_or_default();
+    if kept.is_empty() {
+        return kept;
+    }
+    let pending = pending_ids(store);
+    let still: Vec<String> = kept.iter().filter(|id| pending.contains(*id)).cloned().collect();
+    if still.len() != kept.len() {
+        let _ = crate::settings::set("wake_put_off", json!(still));
+    }
+    still
+}
+
+/// Put the reminder away for these copies (Later, or closing the reminder).
+pub fn put_off(store: &Store, ids: &[String]) -> anyhow::Result<()> {
+    let mut list = put_off_list(store);
+    for id in ids {
+        let id = id.trim().to_lowercase();
+        if !id.is_empty() && !list.contains(&id) {
+            list.push(id);
+        }
+    }
+    crate::settings::set("wake_put_off", json!(list))?;
+    Ok(())
+}
+
+/// A copy here that still waits for its session to take it, whether or not that session is
+/// found or running now.
+fn still_waits(l: &Letter) -> bool {
+    l.wake && l.to_host.is_none() && (l.status == store::DELIVERED_CODEX || l.status == store::UNREAD) && current(l)
+}
+
+fn pending_ids(store: &Store) -> std::collections::HashSet<String> {
+    store.list(None, false).map(|ls| ls.iter().filter(|l| still_waits(l)).map(|l| l.id.to_lowercase()).collect()).unwrap_or_default()
+}
+
 fn age_secs(at: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(at).ok().map(|t| (chrono::Local::now().fixed_offset() - t).num_seconds()).unwrap_or(0)
 }
@@ -228,7 +268,7 @@ pub fn open_command(s: &Session) -> Option<(String, Option<String>)> {
 pub fn waiting(store: &Store) -> Vec<Value> {
     let Ok(letters) = store.list(None, false) else { return vec![] };
     // a quiet copy waits for its session to speak: no session is opened for it
-    let candidates: Vec<Letter> = letters.into_iter().filter(|l| l.wake && l.to_host.is_none() && (l.status == store::DELIVERED_CODEX || l.status == store::UNREAD) && current(l)).collect();
+    let candidates: Vec<Letter> = letters.into_iter().filter(still_waits).collect();
     if candidates.is_empty() {
         return vec![];
     }
@@ -346,6 +386,58 @@ mod tests {
         assert_eq!(codex_receipt(&s, &l, &stopped), crate::codex::Receipt::Stopped);
         assert!(!codex_waiting(&s, &l, &stopped));
         assert!(s.runs(&l.id).iter().all(|r| r.action != "receipt"), "a lookup that finds nothing writes nothing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The reminder that kept coming back: Later was held in the app's memory and dropped as
+    /// soon as the copy left the waiting list for a moment (its session ran briefly) or the app
+    /// started again. Now it is kept until the copy no longer waits at all.
+    #[test]
+    fn later_holds_until_the_message_no_longer_waits() {
+        let dir = std::env::temp_dir().join(format!("dispatch-later-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let s = Store::open();
+        let letter = |deadline: Option<&str>| {
+            let mut l = Letter {
+                id: uuid::Uuid::new_v4().to_string(),
+                dispatch_id: uuid::Uuid::new_v4().to_string(),
+                from: "aaaaaaaa-1111-4222-8333-444455556666".into(),
+                from_name: "A".into(),
+                to: "bbbbbbbb-1111-4222-8333-444455556666".into(),
+                to_name: "B".into(),
+                urgency: "普通".into(),
+                wake: true,
+                status: store::UNREAD.into(),
+                created: store::now_text(),
+                deadline: deadline.map(str::to_string),
+                to_harness: Some("claude".into()),
+                from_host: None,
+                from_host_name: None,
+                to_host: None,
+                to_host_name: None,
+                from_harness: Some("claude".into()),
+                signature: None,
+                review: None,
+                channel: None,
+                body: "hello".into(),
+                path: String::new(),
+            };
+            s.write_letter(&mut l).unwrap();
+            l.id
+        };
+        let waits = letter(None);
+        let expired = letter(Some("2000-01-01 00:00"));
+        assert!(put_off_list(&s).is_empty());
+        put_off(&s, &[waits.clone(), expired.clone()]).unwrap();
+        // read again as a newly started app would: the one still waiting stays put away, the
+        // expired one is forgotten (and written out of the settings)
+        assert_eq!(put_off_list(&Store::open()), vec![waits.clone()]);
+        let kept = crate::settings::get("wake_put_off").unwrap();
+        assert_eq!(kept, json!([waits.clone()]));
+        // putting it away twice keeps one entry
+        put_off(&s, &[waits.to_uppercase()]).unwrap();
+        assert_eq!(put_off_list(&s), vec![waits]);
+        crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
