@@ -495,7 +495,10 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     let unmarked = sign::keep_valid_mark(Some(signer), &mut letter);
     letter.status = if hold { store::HELD.into() } else { store::UNREAD.into() };
     letter.path = String::new();
-    letter.wake = true;
+    // a channel post that does not name its reader stays quiet here too, as it is on the
+    // sending machine: it wakes nobody, and its team's rule says whether it is handed over.
+    // Anything else wakes its session (a machine on an older version sent no quiet copies)
+    letter.wake = letter.wake || letter.channel.is_none();
     letter.urgency = store::urgency_stored(&letter.urgency).into();
     if letter.created.is_empty() {
         letter.created = store::now_text();

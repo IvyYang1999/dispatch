@@ -1320,6 +1320,25 @@ mod tests {
         assert_eq!(there.review.as_ref().map(|m| m.state.as_str()), Some(store::MARK_FULL));
         assert!(there.review.as_ref().unwrap().signature.is_some(), "kept with A's signature over it");
         assert!(crate::send::envelope(&there).contains(&crate::send::mark_text(&there).expect("B tells the recipient")));
+        // a channel post that does not name its reader stays quiet there, as it is here: it
+        // wakes nobody, and the team's rule says whether it is handed over. Any other copy
+        // wakes its session, as before
+        let b_host = Host { id: b_me.id.clone(), name: b_me.name.clone() };
+        let mut post = letter.clone();
+        post.id = uuid::Uuid::new_v4().to_string();
+        post.body = "freeze on Friday".into();
+        post.wake = false;
+        post.channel = Some(store::Channel { team: "t-shop".into(), name: "Shop".into(), mentions: vec![] });
+        let mut plain = post.clone();
+        plain.id = uuid::Uuid::new_v4().to_string();
+        plain.channel = None;
+        for l in [&post, &plain] {
+            deliver(&b_host, l).expect("delivered");
+        }
+        let held = Store::at(b_root.clone()).list(None, false).unwrap();
+        let wake_of = |id: &str| held.iter().find(|l| l.id == id).expect("stored on B").wake;
+        assert!(!wake_of(&post.id), "a quiet post stays quiet on the other machine");
+        assert!(wake_of(&plain.id), "anything else wakes its session there");
         // a mark A's key did not sign (a session there wrote it in, or it changed on the way)
         // is dropped; the letter itself is A's and is taken
         let a_key = net::secret().unwrap();
