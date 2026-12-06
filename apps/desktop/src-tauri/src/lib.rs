@@ -167,7 +167,10 @@ async fn wait_list(app: AppHandle) -> Result<Value, String> {
     Ok(json!({ "mode": mode, "waiting": need }))
 }
 
-/// Open a waiting session from the reminder, in front: the user asked for it.
+/// Open a waiting session from the reminder, in front: the user asked for it. A Claude app
+/// session takes its messages only once someone types in it, so opening it is all the reminder
+/// can do: its copies are put away, and when nothing else needs the user the reminder goes,
+/// leaving the session in front to type in.
 #[tauri::command]
 async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     let v = open_session(id.clone()).await?;
@@ -175,14 +178,33 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     if let Ok(mut f) = app.state::<Waits>().failed.lock() {
         f.retain(|s| !s.eq_ignore_ascii_case(&id));
     }
-    blocking(move || {
-        wake::opened(&Store::open(), &id, "user");
-        Ok(())
+    let typed = blocking(move || {
+        let store = Store::open();
+        let typed = wake::waiting_for_a_turn(&store, &id);
+        wake::opened(&store, &id, "user");
+        if !typed.is_empty() {
+            wake::put_off(&store, &typed).map_err(err)?;
+        }
+        Ok(typed)
     })
     .await?;
+    if !typed.is_empty() && nothing_else_needs_you(&app) {
+        if let Some(w) = app.get_webview_window(WAIT_WINDOW) {
+            let _ = w.hide();
+        }
+    }
     forget_feed(&app);
+    let _ = app.emit("wait:changed", ());
     let _ = app.emit("dispatch:changed", ());
     Ok(v)
+}
+
+/// Whether every copy the reminder would show is put away.
+fn nothing_else_needs_you(app: &AppHandle) -> bool {
+    let store = Store::open();
+    let mode = wake::mode();
+    let off = wake::put_off_list(&store);
+    wake::waiting(&store).iter().filter(|w| needs_you(app, &mode, w).is_some()).filter_map(|w| w["letter_id"].as_str()).all(|id| off.contains(&id.to_lowercase()))
 }
 
 /// The Codex threads the app is running in the background now, and the sessions the user took
@@ -1823,16 +1845,22 @@ fn start_wake_watcher(app: AppHandle) {
                 }
                 // the reminder: only what the app could not take care of
                 let need: Vec<String> = list.iter().filter(|w| needs_you(&app, mode, w).is_some()).filter_map(|w| w["letter_id"].as_str().map(str::to_string)).collect();
+                let window = app.get_webview_window(WAIT_WINDOW);
+                // a minimized window is not visible: minimizing the reminder is Later, so it
+                // stays in the Dock until something new needs the user
+                let minimized = window.as_ref().map(|w| w.is_minimized().unwrap_or(false)).unwrap_or(false);
+                if minimized && !need.is_empty() {
+                    put_off(&app);
+                }
                 // what the user put away stays away until it no longer waits at all
                 let fresh = !need.is_empty() && {
                     let off = wake::put_off_list(&store);
                     need.iter().any(|id| !off.contains(&id.to_lowercase()))
                 };
-                let window = app.get_webview_window(WAIT_WINDOW);
                 let visible = window.as_ref().map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
                 if fresh && !visible {
                     show_waiting(&app);
-                } else if need.is_empty() && visible {
+                } else if need.is_empty() && (visible || minimized) {
                     if let Some(w) = window {
                         let _ = w.hide();
                     }

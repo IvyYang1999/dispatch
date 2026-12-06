@@ -100,17 +100,31 @@ pub fn put_off_list(store: &Store) -> Vec<String> {
     still
 }
 
-/// Put the reminder away for these copies (Later, or closing the reminder).
+/// Put the reminder away for these copies (Later, closing or minimizing the reminder, or
+/// opening a Claude app session from it). Nothing is written when they are all away already.
 pub fn put_off(store: &Store, ids: &[String]) -> anyhow::Result<()> {
     let mut list = put_off_list(store);
+    let before = list.len();
     for id in ids {
         let id = id.trim().to_lowercase();
         if !id.is_empty() && !list.contains(&id) {
             list.push(id);
         }
     }
-    crate::settings::set("wake_put_off", json!(list))?;
+    if list.len() != before {
+        crate::settings::set("wake_put_off", json!(list))?;
+    }
     Ok(())
+}
+
+/// The copies waiting for this session that only someone typing in it can deliver
+/// (`needs_turn`): a Claude app session that is not running.
+pub fn waiting_for_a_turn(store: &Store, session_id: &str) -> Vec<String> {
+    waiting(store)
+        .into_iter()
+        .filter(|w| w["needs_turn"] == true && w["session"]["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(session_id)))
+        .filter_map(|w| w["letter_id"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// A copy here that still waits for its session to take it, whether or not that session is
@@ -434,9 +448,13 @@ mod tests {
         assert_eq!(put_off_list(&Store::open()), vec![waits.clone()]);
         let kept = crate::settings::get("wake_put_off").unwrap();
         assert_eq!(kept, json!([waits.clone()]));
-        // putting it away twice keeps one entry
+        // putting it away twice keeps one entry, and writes nothing the second time
+        let file = crate::settings::path();
+        let stamp = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
         put_off(&s, &[waits.to_uppercase()]).unwrap();
         assert_eq!(put_off_list(&s), vec![waits]);
+        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), stamp, "nothing new: not written");
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }
