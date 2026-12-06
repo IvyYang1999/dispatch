@@ -106,6 +106,60 @@ pub fn time_text(t: chrono::NaiveDateTime) -> String {
     t.format("%Y-%m-%d %H:%M").to_string()
 }
 
+/// This machine's offset from UTC now, as `+08:00`: said with a letter that goes to another
+/// machine, so that machine can read its times on its own clock.
+pub fn local_zone() -> String {
+    chrono::Local::now().format("%:z").to_string()
+}
+
+/// A time written on a clock `zone` (`+08:00`) from UTC, on this machine's clock.
+pub fn shift(text: &str, zone: &str) -> Option<String> {
+    let t = chrono::DateTime::parse_from_str(&format!("{} {}", text.trim(), zone.trim()), "%Y-%m-%d %H:%M %:z").ok()?;
+    Some(time_text(t.with_timezone(&chrono::Local).naive_local()))
+}
+
+/// A letter from another machine whose clock is `zone` from UTC: its times moved to this
+/// machine's clock, as every other time in the store is. Done after its signature is checked;
+/// a machine on an older version says no zone, and its times are kept as they are.
+pub fn localize(l: &mut Letter, zone: &str) {
+    if let Some(c) = shift(&l.created, zone) {
+        l.created = c;
+    }
+    if let Some(d) = l.deadline.as_deref().and_then(|d| shift(d, zone)) {
+        l.deadline = Some(d);
+    }
+}
+
+/// A stored time (this machine's clock, to the minute) in ISO 8601 with its offset, as agents
+/// are given it: `2026-12-04T20:19:00-08:00`. Anything else comes back as it is.
+pub fn iso(text: &str) -> String {
+    match parse_time(text).and_then(|t| t.and_local_timezone(chrono::Local).earliest()) {
+        Some(t) => t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        None => text.to_string(),
+    }
+}
+
+/// An answer for agents with its times (`created`, `deadline`, `*_at`) in ISO 8601 with this
+/// machine's offset. The app keeps the store's own text.
+pub fn for_agents(mut v: serde_json::Value) -> serde_json::Value {
+    fn walk(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    match x {
+                        serde_json::Value::String(s) if (k == "created" || k == "deadline" || k.ends_with("_at")) && parse_time(s).is_some() => *s = iso(s),
+                        _ => walk(x),
+                    }
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    v
+}
+
 /// The deadline text for a copy created at `created`, after `wait`.
 pub fn deadline_text(created: &str, wait: chrono::Duration) -> String {
     let base = parse_time(created).unwrap_or_else(|| chrono::Local::now().naive_local());
@@ -566,6 +620,40 @@ pub fn parse(text: &str) -> Option<Letter> {
 
 #[cfg(test)]
 mod tests {
+    /// A letter from a machine in another zone is read on this machine's clock, and agents get
+    /// every time with its offset (#45).
+    #[test]
+    fn times_go_to_this_machines_clock_and_to_agents_with_their_offset() {
+        let on_this_clock = |text: &str, zone: &str| {
+            let t = chrono::DateTime::parse_from_str(&format!("{text} {zone}"), "%Y-%m-%d %H:%M %:z").unwrap();
+            super::time_text(t.with_timezone(&chrono::Local).naive_local())
+        };
+        let mut l = super::parse("---\nid: z1\ndispatch_id: d-z\nfrom: a\nfrom_name: A\nto: b\nto_name: B\nurgency: 普通\nstatus: 未读\ncreated: 2026-12-06 09:59\ndeadline: 2026-12-07 09:59\n---\nhi\n").unwrap();
+        super::localize(&mut l, "+08:00");
+        assert_eq!(l.created, on_this_clock("2026-12-06 09:59", "+08:00"));
+        assert_eq!(l.deadline.as_deref(), Some(on_this_clock("2026-12-07 09:59", "+08:00").as_str()));
+        // the same instant, whichever zone: sent at 09:59 in UTC+8 is 17:59 the day before at -08:00
+        assert_eq!(super::shift("2026-12-06 09:59", "+08:00"), super::shift("2026-12-05 17:59", "-08:00"));
+        assert_eq!(super::shift("not a time", "+08:00"), None);
+
+        let iso = super::iso("2026-12-04 20:19");
+        let back = chrono::DateTime::parse_from_rfc3339(&iso).unwrap();
+        assert_eq!(super::time_text(back.with_timezone(&chrono::Local).naive_local()), "2026-12-04 20:19", "{iso}");
+        assert_eq!(super::iso("soon"), "soon");
+        let v = super::for_agents(serde_json::json!({
+            "created": "2026-12-04 20:19",
+            "deadline": "2026-12-05 20:19",
+            "to": [{ "last_at": "2026-12-04 21:00", "at": "2026-12-04T21:37:49.509217-08:00" }],
+            "body": "2026-12-04 20:19",
+            "count": 2,
+        }));
+        assert_eq!(v["created"], serde_json::json!(iso));
+        assert!(v["deadline"].as_str().unwrap().starts_with("2026-12-05T20:19:00"));
+        assert!(v["to"][0]["last_at"].as_str().unwrap().starts_with("2026-12-04T21:00:00"));
+        assert_eq!(v["to"][0]["at"], "2026-12-04T21:37:49.509217-08:00", "already with its offset");
+        assert_eq!(v["body"], "2026-12-04 20:19", "words are not times");
+    }
+
     use super::*;
 
     #[test]

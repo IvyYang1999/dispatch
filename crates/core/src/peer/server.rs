@@ -131,7 +131,7 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                     Ok(()) => Response::Keys { iroh: net::my_id(), iroh_addr: net::my_addr() },
                     Err(e) => Response::Error { message: e.to_string() },
                 },
-                Request::Deliver { letter, signature } => deliver_in(&store, &peer, letter, signature),
+                Request::Deliver { letter, signature, zone } => deliver_in(&store, &peer, letter, signature, zone),
                 Request::Status { dispatch_ids } => {
                     let key = net::secret().ok();
                     let mut copies = vec![];
@@ -154,7 +154,7 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                                 // a mark another machine made is that machine's to pass on, not this one's
                                 _ => l.review = None,
                             }
-                            copies.push(RemoteCopy { letter: l, kind, stage_key, signature });
+                            copies.push(RemoteCopy { letter: l, kind, stage_key, signature, zone: Some(store::local_zone()) });
                         }
                     }
                     Response::Status { copies }
@@ -449,7 +449,7 @@ fn refuse(peer: &PeerInfo, letter: &Letter, why: &str) -> Response {
 /// that machine, apply the machine's receiving rule, store it with the peer as its origin, and
 /// run the ladder (or hold it for a person to approve). The same letter again (a retry) is
 /// delivered again only while it is still waiting.
-fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Option<String>) -> Response {
+fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Option<String>, zone: Option<String>) -> Response {
     if !ok_id(&letter.id) || !ok_id(&letter.dispatch_id) || letter.to.is_empty() || letter.to.len() > 128 {
         return Response::Error { message: "bad letter ids".into() };
     }
@@ -493,6 +493,10 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     letter.to_host_name = None;
     letter.signature = Some(signature);
     let unmarked = sign::keep_valid_mark(Some(signer), &mut letter);
+    // checked: now its times go on this machine's clock
+    if let Some(z) = zone.as_deref() {
+        store::localize(&mut letter, z);
+    }
     letter.status = if hold { store::HELD.into() } else { store::UNREAD.into() };
     letter.path = String::new();
     // a channel post that does not name its reader stays quiet here too, as it is on the

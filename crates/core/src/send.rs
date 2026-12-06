@@ -391,7 +391,7 @@ pub fn envelope(l: &Letter) -> String {
     t(key)
         .replace("{mark}", &mark_line(l))
         .replace("{from}", &sender_text(l))
-        .replace("{created}", &l.created)
+        .replace("{created}", &crate::store::iso(&l.created))
         .replace("{id}", &crate::model::short_id(&l.id))
         .replace("{body}", l.body.trim())
         .replace("{cmd}", &crate::model::self_cmd())

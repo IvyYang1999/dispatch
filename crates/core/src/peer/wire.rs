@@ -66,6 +66,10 @@ pub enum Request {
         letter: Letter,
         #[serde(default)]
         signature: Option<String>,
+        /// My clock's offset from UTC (`+08:00`): the letter's times are on it. An older
+        /// version sends none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
     },
     /// Your copies of these dispatches that concern me, with their stage.
     Status { dispatch_ids: Vec<String> },
@@ -168,6 +172,9 @@ pub struct RemoteCopy {
     /// The answering machine's signature over a letter that started there (a reply).
     #[serde(default)]
     pub signature: Option<String>,
+    /// The answering machine's clock's offset from UTC: the letter's times are on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<String>,
 }
 
 /// An encrypted connection after the handshake.

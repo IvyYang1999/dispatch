@@ -210,7 +210,7 @@ pub fn serve(store: &Store) {
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 // Codex names the thread making the call; without it the caller is found by process
                 ops::set_mcp_thread(params.pointer("/_meta/threadId").and_then(|v| v.as_str()).map(str::to_string));
-                match call(store, name, &args) {
+                match call(store, name, &args).map(crate::store::for_agents) {
                     Ok(v) => respond(&mut out, &id, json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "structuredContent": v, "isError": false })),
                     Err(e) => respond(&mut out, &id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
                 }

@@ -772,7 +772,7 @@ pub fn deliver(host: &Host, letter: &Letter) -> Result<(String, String, String),
     if let Some(k) = &key {
         sign::seal_mark(k, &mut out);
     }
-    match ask(&p, &Request::Deliver { letter: out, signature })? {
+    match ask(&p, &Request::Deliver { letter: out, signature, zone: Some(crate::store::local_zone()) })? {
         Response::Delivered { status, route, detail } => Ok((status, route, detail)),
         Response::Error { message } => Err(PeerError::Refused(message)),
         _ => Err(PeerError::Protocol("unexpected answer".into())),
@@ -979,6 +979,9 @@ pub fn mirror(store: &Store) -> Result<usize> {
                         let mut l = remote.clone();
                         l.signature = rc.signature.clone();
                         let unmarked = sign::keep_valid_mark(p.iroh_id.as_deref(), &mut l);
+                        if let Some(z) = rc.zone.as_deref() {
+                            store::localize(&mut l, z);
+                        }
                         l.to_host = None;
                         l.to_host_name = None;
                         l.from_host = Some(p.id.clone());
@@ -1301,11 +1304,11 @@ mod tests {
         forged.id = uuid::Uuid::new_v4().to_string();
         forged.body = "forged".into();
         let bad = sign::sign(&iroh::SecretKey::generate(), &forged);
-        match client::request(&p, &Request::Deliver { letter: forged.clone(), signature: Some(bad) }) {
+        match client::request(&p, &Request::Deliver { letter: forged.clone(), signature: Some(bad), zone: None }) {
             Ok(Response::Error { message }) => assert!(message.contains("signature"), "{message}"),
             other => panic!("a forged letter must be refused: {other:?}"),
         }
-        match client::request(&p, &Request::Deliver { letter: forged.clone(), signature: None }) {
+        match client::request(&p, &Request::Deliver { letter: forged.clone(), signature: None, zone: None }) {
             Ok(Response::Error { message }) => assert!(message.contains("not signed"), "{message}"),
             other => panic!("an unsigned letter must be refused: {other:?}"),
         }
@@ -1348,7 +1351,7 @@ mod tests {
         let honest = sign::sign(&a_key, &claimed);
         claimed.review = Some(store::Mark { state: store::MARK_FULL.into(), at: Some(store::now_text()), digest: Some(store::body_digest(&claimed.body)), signature: None });
         sign::seal_mark(&iroh::SecretKey::generate(), &mut claimed);
-        match client::request(&p, &Request::Deliver { letter: claimed.clone(), signature: Some(honest) }) {
+        match client::request(&p, &Request::Deliver { letter: claimed.clone(), signature: Some(honest), zone: None }) {
             Ok(Response::Delivered { .. }) => {}
             other => panic!("the letter is A's and must be taken: {other:?}"),
         }

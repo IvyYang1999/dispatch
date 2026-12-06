@@ -146,7 +146,7 @@ pub fn run(store: &Store, input: &str) -> Result<HookOutput> {
                 .replace("{i}", &n.to_string())
                 .replace("{mark}", &crate::send::mark_line(l))
                 .replace("{from}", &crate::send::sender_text(l))
-                .replace("{created}", &l.created)
+                .replace("{created}", &crate::store::iso(&l.created))
                 .replace("{id}", &crate::model::short_id(&l.id))
                 .replace("{body}", l.body.trim()),
         );

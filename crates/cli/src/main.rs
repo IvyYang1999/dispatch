@@ -396,7 +396,7 @@ fn run() -> Result<i32> {
         Cmd::Teams { json } => {
             let v = dispatch_core::ops::teams();
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 let teams = v["teams"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
                 for c in v["conflicts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -440,7 +440,7 @@ fn run() -> Result<i32> {
                 None => dispatch_core::ops::propose_team(dispatch_core::ops::TeamProposal { team, name, members, remove, about, brief, emoji, color, image, why })?,
             };
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 let ids: Vec<&str> = match v["proposals"].as_array() {
                     Some(all) => all.iter().filter_map(|p| p["id"].as_str()).collect(),
@@ -455,7 +455,7 @@ fn run() -> Result<i32> {
             let (id, name) = running_inside().unwrap_or_else(|| ("cli".into(), t("me").into()));
             let v = dispatch_core::channel::post(&st, Some(&team), &body, &mention, &dispatch_core::channel::Poster { id, name })?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 let names = |key: &str, named: Option<bool>| v[key].as_array().map(|a| a.iter().filter(|x| named.is_none_or(|n| x["named"].as_bool() == Some(n))).filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
                 println!("{}", t("cli.posted").replace("{team}", v["team"]["name"].as_str().unwrap_or("")));
@@ -482,7 +482,7 @@ fn run() -> Result<i32> {
             let me = running_inside().map(|(id, _)| dispatch_core::teams::member_key(None, &id));
             let v = dispatch_core::channel::posts(&st, team.as_deref(), limit, me.as_deref())?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 let posts = v["posts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
                 if posts.is_empty() {
@@ -501,7 +501,7 @@ fn run() -> Result<i32> {
         Cmd::Describe { text, session, json } => {
             let v = dispatch_core::ops::describe(session.as_deref(), &text.join(" "))?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 println!("{}", v["text"].as_str().unwrap_or(""));
             }
@@ -586,7 +586,7 @@ fn run() -> Result<i32> {
             PeersCmd::List => {
                 let v = peer::overview()?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
                 } else {
                     print_peers(&v);
                 }
@@ -599,7 +599,7 @@ fn run() -> Result<i32> {
                 peer::mdns::scan(Duration::from_secs(2));
                 let v = peer::overview()?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
                 } else {
                     print_peers(&v);
                 }
@@ -665,7 +665,7 @@ fn run() -> Result<i32> {
             ContactsCmd::List => {
                 let v = dispatch_core::ops::contacts();
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
                 } else {
                     let rows = v["contacts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
                     if rows.is_empty() {
@@ -687,7 +687,7 @@ fn run() -> Result<i32> {
             ContactsCmd::Add { name, session, about, role } => {
                 let v = if role { dispatch_core::ops::register_role(&name, session.as_deref(), "cli", about.as_deref())? } else { dispatch_core::ops::register(&name, session.as_deref(), "cli", about.as_deref())? };
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&v)?);
+                    println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
                 } else {
                     println!("{}", v["text"].as_str().unwrap_or(""));
                 }
@@ -743,7 +743,7 @@ fn run() -> Result<i32> {
                         serde_json::json!({ "session": dispatch_core::share::for_agents(serde_json::to_value(s).unwrap_or_default()), "reach": r })
                     })
                     .collect();
-                println!("{}", serde_json::to_string_pretty(&rows)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(serde_json::to_value(&rows)?))?);
             } else {
                 if list.is_empty() {
                     println!("{}", t("cli.no_running"));
@@ -838,14 +838,14 @@ fn run() -> Result<i32> {
                 reports.push(rep);
             }
             if json {
-                println!("{}", serde_json::to_string_pretty(&reports)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(serde_json::to_value(&reports)?))?);
             }
         }
         Cmd::Reply { id, text, json } => {
             let body = read_text(text)?;
             let v = dispatch_core::ops::reply_as_agent(&st, &id, &body)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 println!("↩ {} ({}): {}", v["to"]["name"].as_str().unwrap_or(""), model::short_id(v["to"]["id"].as_str().unwrap_or("")), v["detail"].as_str().unwrap_or(""));
             }
@@ -859,7 +859,7 @@ fn run() -> Result<i32> {
             // held for the user's review: not sent yet, so not in its recipient's inbox
             let letters: Vec<store::Letter> = st.list(Some(&target.id), !all)?.into_iter().filter(|l| l.status != store::REVIEW).collect();
             if json {
-                println!("{}", serde_json::to_string_pretty(&letters)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(serde_json::to_value(&letters)?))?);
             } else if letters.is_empty() {
                 println!("{}", t("cli.inbox_empty").replace("{who}", &target.display_name()).replace("{unread}", if all { "" } else { t("cli.unread") }));
             } else {
@@ -875,7 +875,7 @@ fn run() -> Result<i32> {
         Cmd::Retry { id, json } => {
             let v = dispatch_core::ops::retry(&st, &id)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 for c in v["copies"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                     println!("↻ {} ({}): {}", c["to_name"].as_str().unwrap_or(""), model::short_id(c["to"].as_str().unwrap_or("")), c["detail"].as_str().unwrap_or(""));
@@ -885,7 +885,7 @@ fn run() -> Result<i32> {
         Cmd::Cancel { id, json } => {
             let v = dispatch_core::ops::cancel(&st, &id, "cli")?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 println!("{}", v["text"].as_str().unwrap_or(""));
             }
@@ -893,7 +893,7 @@ fn run() -> Result<i32> {
         Cmd::Sweep { json } => {
             let v = dispatch_core::ops::sweep(&st)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 let retried = v["retried"].as_array().map(|a| a.len()).unwrap_or(0);
                 println!("{}", t("cli.sweep").replace("{failed}", &v["failed"].to_string()).replace("{retried}", &retried.to_string()));
@@ -905,7 +905,7 @@ fn run() -> Result<i32> {
         Cmd::Status { id, wait, json } => {
             let v = dispatch_core::ops::status_wait(&st, &id, wait)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 for c in v["copies"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                     println!("{} → {} ({}): {}\n    {}", c["from_name"].as_str().unwrap_or(""), c["to_name"].as_str().unwrap_or(""), model::short_id(c["to"].as_str().unwrap_or("")), c["stage"].as_str().unwrap_or(""), t("cli.file").replace("{p}", c["path"].as_str().unwrap_or("")));
@@ -919,7 +919,7 @@ fn run() -> Result<i32> {
         Cmd::Waiting { json } => {
             let list = dispatch_core::wake::waiting(&st);
             if json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "mode": dispatch_core::wake::mode(), "waiting": list }))?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(serde_json::json!({ "mode": dispatch_core::wake::mode(), "waiting": list })))?);
             } else {
                 for w in &list {
                     let s = &w["session"];
@@ -931,7 +931,7 @@ fn run() -> Result<i32> {
         Cmd::Threads { limit, json } => {
             let v = dispatch_core::ops::threads(&st, limit)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
             } else {
                 for th in v["threads"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                     let who = |p: &serde_json::Value| match p["host_name"].as_str() {
