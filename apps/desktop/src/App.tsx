@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type ReadEntry, type ReadSide, RULES_DEFAULT, type Session, type SessionPageData, type TeamRules, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
+import { api, memberId, memberKey, type BackgroundList, type Kind, type Look, type UpdateStatus, type WaitItem, type OpenResult, type Party, type PeerOverview, type PermRule, type RuleSide, type ReadEntry, type ReadSide, RULES_DEFAULT, type Session, type SessionPageData, type TeamRules, type SetupStatus, type Team, type TeamActivity, type TeamConflict, type TeamEntry, type TeamItem, type TeamMember, type TeamPicture, type TeamProposal, type TeamsView, type Thread, type UpdateCheck } from './api'
 import { loadLang, setLang, t, useLang, type Lang } from './i18n'
 
 type Screen = 'feed' | 'agents' | 'teams' | 'team' | 'compose' | 'settings' | 'session'
@@ -2043,7 +2043,151 @@ function Peers() {
   )
 }
 
-type SettingsTab = 'agents' | 'peers' | 'general'
+type SettingsTab = 'agents' | 'peers' | 'rules' | 'general'
+
+type RuleOpt<V> = { v: V; label: string }
+
+/** The user's rules between kinds of sessions, by machine and by harness: each says from whom
+ *  to whom, and any of four things; what it leaves alone is decided as without it. */
+function Rules() {
+  useLang()
+  const [rules, setRules] = useState<PermRule[] | null>(null)
+  const [peers, setPeers] = useState<{ id: string; name: string }[]>([])
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null)
+  useEffect(() => {
+    api
+      .rules()
+      .then((r) => {
+        setRules(r.rules)
+        setPeers(r.peers)
+      })
+      .catch((e) => setNote({ ok: false, text: String(e) }))
+  }, [])
+  const elsewhere = (s: RuleSide) => !!s.machine && s.machine !== 'here'
+  const decides = (r: PermRule) => r.review !== undefined || r.wake !== undefined || r.read !== undefined || r.word !== undefined
+  const save = async (next: PermRule[]) => {
+    if (busy) return
+    setRules(next)
+    setBusy(true)
+    try {
+      // a new rule that decides nothing yet stays here until it does
+      const kept = await api.setRules(next.filter(decides))
+      setRules(next.map((r) => kept.find((k) => k.id === r.id) ?? r))
+      setNote({ ok: true, text: t('rules.saved') })
+    } catch (e) {
+      setNote({ ok: false, text: String(e) })
+    }
+    setBusy(false)
+  }
+  // what this machine cannot decide is not kept, here as in the store: review is decided where a
+  // message is sent, the other three where its session is
+  const tidy = (r: PermRule): PermRule => {
+    const x = { ...r }
+    if (elsewhere(x.from)) delete x.review
+    if (elsewhere(x.to)) {
+      delete x.wake
+      delete x.read
+      delete x.word
+    }
+    return x
+  }
+  const change = (id: string, f: (r: PermRule) => PermRule) => rules && save(rules.map((r) => (r.id === id ? tidy(f(r)) : r)))
+  const add = () => rules && setRules([...rules, { id: `r-${Math.random().toString(36).slice(2, 12)}`, from: {}, to: {} }])
+  const remove = (id: string) => rules && save(rules.filter((r) => r.id !== id))
+  const machines: RuleOpt<string | undefined>[] = [
+    { v: undefined, label: t('rules.machine.any') },
+    { v: 'here', label: t('rules.machine.here') },
+    ...(peers.length > 0 ? [{ v: 'elsewhere', label: t('rules.machine.elsewhere') }] : []),
+    ...peers.map((p) => ({ v: p.id, label: p.name })),
+  ]
+  const harnesses: RuleOpt<RuleSide['harness']>[] = [
+    { v: undefined, label: t('rules.harness.any') },
+    { v: 'claude', label: 'Claude' },
+    { v: 'codex', label: 'Codex' },
+    { v: 'grok', label: 'Grok Bot' },
+    { v: 'antigravity', label: 'Antigravity' },
+  ]
+  const seg = <V,>(value: V, options: RuleOpt<V>[], pick: (v: V) => void, off?: boolean) => (
+    <span className="seg seg--small">
+      {options.map((o) => (
+        <button key={String(o.v)} data-active={value === o.v || undefined} disabled={busy || off} onClick={() => value !== o.v && pick(o.v)}>{o.label}</button>
+      ))}
+    </span>
+  )
+  const inherit = t('rules.inherit')
+  return (
+    <div className="rules">
+      <div className="teams__note rules__intro">{t('rules.intro')}</div>
+      {rules?.length === 0 && <div className="card"><div className="host"><span className="host__found host__found--wrap">{t('rules.empty')}</span></div></div>}
+      {rules?.map((r) => {
+        const fromAway = elsewhere(r.from)
+        const toAway = elsewhere(r.to)
+        const rows: { key: string; name: string; sub: string; body: ReactNode }[] = [
+          {
+            key: 'review',
+            name: t('rules.review'),
+            sub: fromAway ? t('rules.review.elsewhere') : t('rules.review.sub'),
+            body: seg(r.review, [{ v: undefined, label: inherit }, { v: 'off', label: t('rules.review.off') }, { v: 'new', label: t('rules.review.new') }, { v: 'all', label: t('rules.review.all') }] as RuleOpt<PermRule['review']>[], (v) => change(r.id, (x) => ({ ...x, review: v })), fromAway),
+          },
+          {
+            key: 'wake',
+            name: t('rules.wake'),
+            sub: toAway ? t('rules.to.elsewhere') : t('rules.wake.sub'),
+            body: seg(r.wake, [{ v: undefined, label: inherit }, { v: true, label: t('rules.wake.on') }, { v: false, label: t('rules.wake.off') }] as RuleOpt<boolean | undefined>[], (v) => change(r.id, (x) => ({ ...x, wake: v })), toAway),
+          },
+          {
+            key: 'read',
+            name: t('rules.read'),
+            sub: toAway ? t('rules.to.elsewhere') : t('rules.read.sub'),
+            body: seg(r.read, [{ v: undefined, label: inherit }, { v: 'none', label: t('rules.read.none') }, { v: 'basic', label: t('rules.read.basic') }, { v: 'asks', label: t('rules.read.asks') }, { v: 'rounds', label: t('rules.read.rounds') }] as RuleOpt<PermRule['read']>[], (v) => change(r.id, (x) => ({ ...x, read: v })), toAway),
+          },
+          {
+            key: 'word',
+            name: t('rules.word'),
+            sub: toAway ? t('rules.to.elsewhere') : t('rules.word.sub'),
+            body: seg(r.word, [{ v: undefined, label: inherit }, { v: 'reviewed', label: t('rules.word.reviewed') }, { v: 'trusted', label: t('rules.word.trusted') }, { v: 'never', label: t('rules.word.never') }] as RuleOpt<PermRule['word']>[], (v) => change(r.id, (x) => ({ ...x, word: v })), toAway),
+          },
+        ]
+        const side = (label: string, s: RuleSide, put: (s: RuleSide) => void) => (
+          <div className="rules__line">
+            <span className="rules__label">{label}</span>
+            <span className="rules__segs">
+              {seg(s.machine, machines, (v) => put({ ...s, machine: v }))}
+              {seg(s.harness, harnesses, (v) => put({ ...s, harness: v }))}
+            </span>
+          </div>
+        )
+        return (
+          <div key={r.id} className="card rules__rule">
+            <div className="host rules__who">
+              <div className="rules__sides">
+                {side(t('rules.from'), r.from, (s) => change(r.id, (x) => ({ ...x, from: s })))}
+                {side(t('rules.to'), r.to, (s) => change(r.id, (x) => ({ ...x, to: s })))}
+              </div>
+              <button className="btn btn--small" disabled={busy} onClick={() => remove(r.id)}>{t('rules.remove')}</button>
+            </div>
+            {rows.map((row) => (
+              <div key={row.key} className="host">
+                <div className="host__who">
+                  <span className="host__name">{row.name}</span>
+                  <span className="host__found host__found--wrap">{row.sub}</span>
+                </div>
+                {row.body}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+      {rules && (
+        <div className="rules__foot">
+          <button className="btn btn--small" disabled={busy} onClick={add}>{t('rules.add')}</button>
+          {note && <span className="tp__saved" data-err={!note.ok || undefined}>{note.text}</span>}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => void }) {
   const lang = useLang()
@@ -2116,7 +2260,7 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
       <header className="bar bar--page" data-tauri-drag-region>
         <span className="bar__title" data-tauri-drag-region>{t('nav.settings')}</span>
         <span className="seg seg--small bar__tabs">
-          {(['agents', 'peers', 'general'] as const).map((k) => (
+          {(['agents', 'peers', 'rules', 'general'] as const).map((k) => (
             <button key={k} data-active={tab === k || undefined} onClick={() => { setTab(k); setMsg(null) }}>{t(`settings.tab.${k}` as const)}</button>
           ))}
         </span>
@@ -2256,6 +2400,8 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
         )}
 
         {tab === 'peers' && <Peers />}
+
+        {tab === 'rules' && <Rules />}
 
         {tab === 'general' && (
           <div className="card">

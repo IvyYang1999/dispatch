@@ -310,6 +310,11 @@ pub fn whoami() -> Result<Value> {
                 v["note"] = json!(ABOUT_NOTE);
             }
             // who the user put it together with: the ones to write to first
+            // the user's rules that touch it: what to expect when it writes and when others do
+            let rules = crate::rules::for_session(&bare_caller(&c));
+            if !rules.is_empty() {
+                v["rules"] = json!(rules);
+            }
             let teams = teams_of(&c.id);
             if !teams.is_empty() {
                 v["teams"] = json!(teams);

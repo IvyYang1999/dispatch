@@ -411,6 +411,23 @@ export interface TeamMember {
 /** Sessions the user put together: they message each other without the review window. */
 /** What a team lets its members do with each other (`teams::Rules`). Fields a newer version
  *  adds are kept as they are and sent back unchanged. */
+/** One side of a rule: a machine (`here`, `elsewhere` or a paired machine's id) and what the
+ *  sessions run on. Nothing set: any session. */
+export interface RuleSide {
+  machine?: string
+  harness?: 'claude' | 'codex' | 'grok' | 'antigravity'
+}
+/** A rule between kinds of sessions: who writes or reads (`from`), who is written to or read
+ *  (`to`), and what it decides. A field left out is decided as without the rule. */
+export interface PermRule {
+  id: string
+  from: RuleSide
+  to: RuleSide
+  review?: 'off' | 'new' | 'all'
+  wake?: boolean
+  read?: 'none' | 'basic' | 'asks' | 'rounds'
+  word?: 'reviewed' | 'trusted' | 'never'
+}
 export interface TeamRules {
   /** Messages between members go without the review window. */
   skip_review: boolean
@@ -589,6 +606,8 @@ export const api = {
   openLocalNetworkSettings: () => invoke<boolean>('open_local_network_settings'),
   setTheme: (theme: string) => invoke<string>('set_theme', { theme }),
   peersOverview: () => invoke<PeerOverview>('peers_overview'),
+  rules: () => invoke<{ rules: PermRule[]; peers: { id: string; name: string }[] }>('rules_get'),
+  setRules: (rules: PermRule[]) => invoke<PermRule[]>('rules_set', { rules }),
   peerScan: () => invoke<PeerOverview>('peer_scan'),
   peerSetName: (name: string) => invoke<{ id: string; name: string }>('peer_set_name', { name }),
   peerCode: () => invoke<{ code: string; seconds_left: number }>('peer_code'),

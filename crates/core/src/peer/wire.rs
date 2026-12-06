@@ -95,6 +95,10 @@ pub enum Request {
         reader_id: Option<String>,
         #[serde(default)]
         reader_name: Option<String>,
+        /// What the reader runs on (`claude`, `codex`, ...), for the rules there. Older versions
+        /// do not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader_harness: Option<String>,
         #[serde(default)]
         all: bool,
     },

@@ -125,7 +125,7 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
             let store = Store::open();
             match other {
                 Request::Sessions { query, knows } => {
-                    sessions_response(query.as_deref(), &knows, &discover::ClientStates::snapshot())
+                    sessions_response(query.as_deref(), &knows, &discover::ClientStates::snapshot(), Some(&peer.id))
                 }
                 Request::Keys { iroh, iroh_addr } => match super::pin_keys(&peer.id, iroh, iroh_addr) {
                     Ok(()) => Response::Keys { iroh: net::my_id(), iroh_addr: net::my_addr() },
@@ -173,9 +173,9 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                     let turns = discover::lookup(&session_id).map(|s| crate::transcript::recent(&s, limit.min(100))).unwrap_or_default();
                     Response::Transcript { turns }
                 }
-                Request::Context { session_id, reader_id, reader_name, all } => {
+                Request::Context { session_id, reader_id, reader_name, reader_harness, all } => {
                     let s = if peer.verified { discover::lookup(&session_id).filter(|s| s.host.is_none()) } else { None };
-                    context_answer(&peer, s, reader_id, reader_name, all)
+                    context_answer(&peer, s, reader_id, reader_name, reader_harness, all)
                 }
                 Request::Reads { session_id, limit } => {
                     if !peer.verified {
@@ -225,7 +225,7 @@ fn readable(harness: crate::model::Harness, knows: &[String]) -> bool {
 /// A session's repository is told for this long after it last did anything.
 const REPO_FOR_MS: i64 = 30 * 24 * 3600 * 1000;
 
-fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::ClientStates) -> Response {
+fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::ClientStates, peer: Option<&str>) -> Response {
     let hook_on = hook::installed();
     let query = query.map(str::trim).filter(|q| !q.is_empty());
     let limit = if query.is_some() { SEARCH_MAX } else { usize::MAX };
@@ -234,7 +234,8 @@ fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::
     let sessions = discover::for_peer(query, clients).into_iter().filter(|(s, _)| readable(s.harness, knows)).take(limit)
         .map(|(s, why)| {
             // a session that shares only its name says nothing about itself to another machine either
-            let shares = crate::share::level(&s.id, None) != "none";
+            // (which of its sessions asks is not said: rules that name a harness wait for a read)
+            let shares = crate::share::level_for(&s, &crate::rules::Party::on(peer, None)) != "none";
             let known = if shares { view.of(&s) } else { crate::about::Known::default() };
             // which repository it works in, for a session lately at work: how two machines
             // tell that folders with different names are the same work. Only what is already
@@ -248,13 +249,13 @@ fn sessions_response(query: Option<&str>, knows: &[String], clients: &discover::
 
 /// What a session here shares with a session on `peer`: this machine decides, by its own
 /// settings and teams, and only for a machine the user confirmed. The read is noted here.
-fn context_answer(peer: &PeerInfo, s: Option<crate::model::Session>, reader_id: Option<String>, reader_name: Option<String>, all: bool) -> Response {
+fn context_answer(peer: &PeerInfo, s: Option<crate::model::Session>, reader_id: Option<String>, reader_name: Option<String>, reader_harness: Option<String>, all: bool) -> Response {
     if !peer.verified {
         return Response::Error { message: "this pairing is not confirmed yet".into() };
     }
     let Some(s) = s else { return Response::Error { message: "no such session here".into() } };
     let key = reader_id.as_deref().map(|id| crate::teams::member_key(Some(&peer.id), id));
-    let context = crate::share::context_for(&s, key.as_deref(), all);
+    let context = crate::share::context_by(&s, key.as_deref(), &crate::rules::Party::on(Some(&peer.id), reader_harness.as_deref()), all);
     let reader = crate::reads::Side {
         id: reader_id.unwrap_or_else(|| "cli".into()).to_lowercase(),
         host: Some(peer.id.clone()),
@@ -292,7 +293,7 @@ mod context_tests {
         ])).unwrap();
         let peer: PeerInfo = serde_json::from_value(serde_json::json!({ "id": "p1", "name": "mini", "public_key": "00" })).unwrap();
 
-        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some(reader.into()), Some("Web".into()), false) else { panic!("expected context") };
+        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some(reader.into()), Some("Web".into()), Some("codex".into()), false) else { panic!("expected context") };
         assert_eq!(context["share"], "rounds");
         assert!(context.to_string().contains("QUESTION_1"));
         let noted = crate::reads::list();
@@ -300,13 +301,13 @@ mod context_tests {
         assert_eq!((noted[0].reader.id.as_str(), noted[0].reader.host.as_deref(), noted[0].target.id.as_str(), noted[0].rounds), (reader, Some("p1"), target, 1));
 
         // someone else on that machine: the default, nothing read, nothing noted
-        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some("cccccccc-0000-4000-8000-00000000000c".into()), None, false) else { panic!("expected context") };
+        let Response::Context { context } = context_answer(&peer, Some(s.clone()), Some("cccccccc-0000-4000-8000-00000000000c".into()), None, None, false) else { panic!("expected context") };
         assert_eq!(context["share"], "basic");
         assert!(!context.to_string().contains("QUESTION_1"));
         assert_eq!(crate::reads::list().len(), 1);
 
         let unconfirmed: PeerInfo = serde_json::from_value(serde_json::json!({ "id": "p1", "name": "mini", "public_key": "00", "verified": false })).unwrap();
-        assert!(matches!(context_answer(&unconfirmed, Some(s), Some(reader.into()), None, false), Response::Error { .. }));
+        assert!(matches!(context_answer(&unconfirmed, Some(s), Some(reader.into()), None, None, false), Response::Error { .. }));
         store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -346,7 +347,7 @@ mod snapshot_tests {
         crate::about::set_role("夜间巡检fixture", &s, "self", Some("每晚跑一次的例行任务")).unwrap();
         let clients = ClientStates { codex: None, grok: None };
         let ask = |q: &str| {
-            let Response::Sessions { sessions, .. } = crate::snapshot::without_blocking_probes(|| sessions_response(Some(q), &[], &clients)) else { panic!("expected sessions") };
+            let Response::Sessions { sessions, .. } = crate::snapshot::without_blocking_probes(|| sessions_response(Some(q), &[], &clients, None)) else { panic!("expected sessions") };
             sessions.into_iter().find(|r| r.session.id == id)
         };
         // found by the role's name, and by its own line; both go along
@@ -400,7 +401,7 @@ mod snapshot_tests {
         let clients = ClientStates { codex, grok };
         for query in [None, Some("snapshot")] {
             let start = Instant::now();
-            let response = crate::snapshot::without_blocking_probes(|| sessions_response(query, &[], &clients));
+            let response = crate::snapshot::without_blocking_probes(|| sessions_response(query, &[], &clients, None));
             assert!(start.elapsed() < IO_TIMEOUT, "client probes blocked the peer response");
             let Response::Sessions { sessions, .. } = response else { panic!("expected sessions") };
             for name in names {
@@ -503,6 +504,16 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     // sending machine: it wakes nobody, and its team's rule says whether it is handed over.
     // Anything else wakes its session (a machine on an older version sent no quiet copies)
     letter.wake = letter.wake || letter.channel.is_none();
+    // a new message from a session there (it carries a review mark; a reply and what the user
+    // sent do not) waits for its session's next turn when the user's rules here say so
+    let quieted = (letter.wake && letter.channel.is_none() && letter.review.is_some())
+        .then(|| crate::rules::wake(&crate::rules::Party::on(Some(&peer.id), letter.from_harness.as_deref()), || crate::rules::Party::here(letter.to_harness.as_deref())))
+        .flatten()
+        .filter(|(wake, _)| !wake)
+        .map(|(_, rule)| rule);
+    if quieted.is_some() {
+        letter.wake = false;
+    }
     letter.urgency = store::urgency_stored(&letter.urgency).into();
     if letter.created.is_empty() {
         letter.created = store::now_text();
@@ -514,6 +525,9 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
         return Response::Error { message: format!("{e:#}") };
     }
     let _ = store.append_run(&letter.id, "peer", "received", &format!("{}; signature verified", peer.name));
+    if let Some(rule) = &quieted {
+        let _ = store.append_run(&letter.id, "rule", "quiet", rule);
+    }
     if unmarked {
         let _ = store.append_run(&letter.id, "mark", "dropped", "the review mark did not check out against that machine's key");
     }

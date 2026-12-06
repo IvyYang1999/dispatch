@@ -219,7 +219,7 @@ fn bare_session(harness: Harness, id: &str, name: Option<String>) -> Session {
     }
 }
 
-fn harness_code(h: Harness) -> &'static str {
+pub(crate) fn harness_code(h: Harness) -> &'static str {
     match h {
         Harness::Claude => "claude",
         Harness::Codex => "codex",
@@ -347,7 +347,7 @@ fn held_mark(l: &Letter) -> Option<&store::Mark> {
 /// user gives orders here.
 pub fn users_word(l: &Letter) -> bool {
     let Some(m) = held_mark(l) else { return false };
-    let counts = match (crate::review::word_mode(), m.state.as_str()) {
+    let counts = match (crate::review::word_mode_for(l), m.state.as_str()) {
         (crate::review::WORD_NEVER, _) => false,
         (_, store::MARK_FULL | store::MARK_PART) => true,
         (crate::review::WORD_TRUSTED, store::MARK_STANDING) => true,
@@ -634,6 +634,15 @@ pub fn send(store: &Store, req: Request) -> Result<Report> {
     let created = store::now_text();
     let wait_for = req.deadline.unwrap_or_else(|| store::default_wait(&req.urgency));
     let held = req.review && crate::review::needed(store, &req.from, &req.to);
+    let from_harness = sender_harness(&req.from).map(str::to_string);
+    // a new message from a session to one here wakes it unless the user's rules say it waits
+    // for its next turn; a reply does not wait (its session asked), nor does what the user sends
+    // or a channel post (its team decides)
+    let quieted = (!req.quiet && req.review && req.from != "app" && req.channel.is_none() && req.to.host.is_none() && req.to.harness != Harness::Human)
+        .then(|| crate::rules::wake(&crate::rules::Party::here(from_harness.as_deref()), || crate::rules::Party::of(&req.to)))
+        .flatten()
+        .filter(|(wake, _)| !wake)
+        .map(|(_, rule)| rule);
     let mut letter = Letter {
         id: uuid::Uuid::new_v4().to_string(),
         dispatch_id: req.dispatch_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
@@ -642,7 +651,7 @@ pub fn send(store: &Store, req: Request) -> Result<Report> {
         to: req.to.id.clone(),
         to_name: req.to.display_name(),
         urgency: req.urgency.clone(),
-        wake: !req.quiet,
+        wake: !req.quiet && quieted.is_none(),
         // held from the first byte: nothing hands over a copy that waits for review
         status: if held { store::REVIEW.into() } else { UNREAD.into() },
         deadline: Some(store::deadline_text(&created, wait_for)),
@@ -651,7 +660,7 @@ pub fn send(store: &Store, req: Request) -> Result<Report> {
         from_host_name: None,
         to_host: req.to.host.as_ref().map(|h| h.id.clone()),
         to_host_name: req.to.host.as_ref().map(|h| h.name.clone()),
-        from_harness: sender_harness(&req.from).map(str::to_string),
+        from_harness,
         signature: None,
         // a new message that is not held says it was not shown; a held one is marked when the
         // user presses Send (`review::decide`); a reply carries no mark
@@ -663,8 +672,11 @@ pub fn send(store: &Store, req: Request) -> Result<Report> {
     };
     let path = store.write_letter(&mut letter)?;
     store.append_run(&letter.id, "store", "written", &path.to_string_lossy())?;
+    if let Some(rule) = &quieted {
+        store.append_run(&letter.id, "rule", "quiet", rule)?;
+    }
     if held {
-        store.append_run(&letter.id, "review", "asked", crate::review::mode())?;
+        store.append_run(&letter.id, "review", "asked", crate::review::mode_for(&req.from, &req.to))?;
         crate::review::enqueue(store, &letter.id)?;
         let detail = if crate::review::app_alive(store) { t("send.review").to_string() } else { format!("{} {}", t("send.review"), t("send.review_no_app")) };
         return Ok(Report { letter_id: letter.id.clone(), dispatch_id: letter.dispatch_id.clone(), path: letter.path.clone(), route: "review".into(), detail });

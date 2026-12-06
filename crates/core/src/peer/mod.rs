@@ -790,9 +790,9 @@ pub fn transcript(host: &Host, session_id: &str, limit: usize) -> Result<Vec<cra
 }
 
 /// What a session on a peer shares with `reader` (a session here), as that machine decides.
-pub fn context(host: &Host, session_id: &str, reader: Option<&crate::reads::Side>, all: bool) -> Result<serde_json::Value, PeerError> {
+pub fn context(host: &Host, session_id: &str, reader: Option<&crate::reads::Side>, reader_harness: Option<&str>, all: bool) -> Result<serde_json::Value, PeerError> {
     let Some(p) = peers().map_err(|e| PeerError::Refused(format!("{e:#}")))?.into_iter().find(|p| p.id == host.id) else { return Err(PeerError::Refused("not paired with that machine".into())) };
-    let req = Request::Context { session_id: session_id.to_string(), reader_id: reader.map(|r| r.id.clone()), reader_name: reader.map(|r| r.name.clone()), all };
+    let req = Request::Context { session_id: session_id.to_string(), reader_id: reader.map(|r| r.id.clone()), reader_name: reader.map(|r| r.name.clone()), reader_harness: reader_harness.map(str::to_string), all };
     match ask(&p, &req)? {
         Response::Context { context } => Ok(context),
         Response::Error { message } => Err(PeerError::Refused(message)),

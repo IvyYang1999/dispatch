@@ -81,13 +81,40 @@ fn unset(host: Option<&str>) -> &'static str {
     if host.is_none() { default_level() } else { "basic" }
 }
 
+/// The level the user chose for this one session, if they did.
+fn chosen(id: &str, host: Option<&str>) -> Option<&'static str> {
+    book().get(&key(id, host)).and_then(|v| v.as_str()).map(|v| LEVELS.iter().copied().find(|l| *l == v).unwrap_or("basic"))
+}
+
 /// What this session shares with other sessions.
 pub fn level(id: &str, host: Option<&str>) -> &'static str {
-    let b = book();
-    match b.get(&key(id, host)).and_then(|v| v.as_str()) {
-        Some(v) => LEVELS.iter().copied().find(|l| *l == v).unwrap_or("basic"),
-        None => unset(host),
+    chosen(id, host).unwrap_or_else(|| unset(host))
+}
+
+/// What the session shares with this reader: the level the user chose for it; else, for a
+/// session here, what the user's rules give a reader like this one (`rules::read`); else this
+/// machine's default.
+pub fn level_for(s: &Session, reader: &crate::rules::Party) -> &'static str {
+    let host = s.host.as_ref().map(|h| h.id.as_str());
+    chosen(&s.id, host)
+        .or_else(|| host.is_none().then(|| crate::rules::read(reader, || crate::rules::Party::of(s))).flatten())
+        .unwrap_or_else(|| unset(host))
+}
+
+/// The session calling Dispatch here, as a reader the rules can place; None when no rule says
+/// how much anyone reads, so the caller is not looked for.
+fn reader_here() -> Option<crate::rules::Party> {
+    if !crate::rules::list().iter().any(|r| r.read.is_some()) {
+        return None;
     }
+    Some(crate::rules::Party::here(crate::ops::caller().map(|c| crate::send::harness_code(c.harness))))
+}
+
+/// A harness's code from its label in a session JSON (`Claude`, `Grok Bot`, ...) or its
+/// serialized name.
+fn harness_code_of(v: &Value) -> Option<&'static str> {
+    let h = v["harness"].as_str()?.to_lowercase();
+    ["claude", "codex", "grok", "antigravity"].into_iter().find(|c| h.starts_with(c))
 }
 
 pub fn set_level(id: &str, host: Option<&str>, level: &str) -> Result<&'static str> {
@@ -129,10 +156,20 @@ fn shared_address(id: &str, host: Option<&str>) -> String {
 }
 
 /// A session as `ops::session_json` describes it, cut down to what it shares with agents.
-pub fn for_agents(mut v: Value) -> Value {
+pub fn for_agents(v: Value) -> Value {
+    let reader = reader_here();
+    for_agents_by(v, reader.as_ref())
+}
+
+/// `for_agents`, for this reader (None: no rule says how much anyone reads).
+fn for_agents_by(mut v: Value, reader: Option<&crate::rules::Party>) -> Value {
     let id = v["id"].as_str().unwrap_or("").to_string();
     let host = v["host"]["id"].as_str().map(str::to_string);
-    let lvl = level(&id, host.as_deref());
+    let lvl = match (chosen(&id, host.as_deref()), reader, &host) {
+        (Some(l), _, _) => l,
+        (None, Some(r), None) => crate::rules::read(r, || crate::rules::Party::here(harness_code_of(&v))).unwrap_or_else(default_level),
+        _ => level(&id, host.as_deref()),
+    };
     let contact = v["contact"].as_str().map(str::to_string)
         .or_else(|| crate::contacts::for_session(&id, host.as_deref()).map(|c| c.name));
     // ops::session_json's `name` has already fallen back to the title; its `app_name`
@@ -186,8 +223,9 @@ pub fn list_for_agents(mut v: Value, key: &str) -> Value {
         o.remove("project_order");
     }
     if let Some(a) = v.get_mut(key).and_then(|a| a.as_array_mut()) {
+        let reader = reader_here();
         for s in a.iter_mut() {
-            *s = for_agents(s.take());
+            *s = for_agents_by(s.take(), reader.as_ref());
         }
         // a session that shares its questions showed them: that is a read too
         crate::reads::listed(&crate::reads::Side::caller(), a);
@@ -206,12 +244,13 @@ pub fn context(s: &Session) -> Value {
 pub fn context_of(s: &Session, all: bool) -> Value {
     let reader = crate::reads::Side::caller();
     let known = reader.id != "cli";
+    let harness = crate::ops::caller().map(|c| crate::send::harness_code(c.harness));
     let v = match &s.host {
         None => {
             let key = known.then(|| crate::teams::member_key(None, &reader.id));
-            context_for(s, key.as_deref(), all)
+            context_by(s, key.as_deref(), &crate::rules::Party::here(harness), all)
         }
-        Some(h) => match crate::peer::context(h, &s.id, known.then_some(&reader), all) {
+        Some(h) => match crate::peer::context(h, &s.id, known.then_some(&reader), harness, all) {
             Ok(mut v) => {
                 // that machine wrote its own address for it; from here it is <machine>/<id>
                 v["address"] = json!(shared_address(&s.id, Some(&h.id)));
@@ -265,6 +304,14 @@ fn round_at(r: &crate::transcript::Round) -> Option<chrono::DateTime<chrono::Fix
 /// latest rounds unless it shares nothing; of those, only the ones newer than what this reader
 /// was last handed, unless `all`.
 pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
+    let party = reader.map(|r| crate::teams::parts(r).0).map(|h| crate::rules::Party::on(h, None)).unwrap_or_default();
+    context_by(s, reader, &party, all)
+}
+
+/// `context_for`, for a reader the user's rules can place (`rules::read`): its machine and what
+/// it runs on. A team the two share, and a level the user chose for this one session, come
+/// before the rules.
+pub fn context_by(s: &Session, reader: Option<&str>, party: &crate::rules::Party, all: bool) -> Value {
     let host = s.host.as_ref().map(|h| h.id.as_str());
     let own = level(&s.id, host);
     let target = crate::teams::key_of(s);
@@ -272,7 +319,7 @@ pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
         Some(r) if own != "none" => crate::teams::load().rounds_between(r, &target),
         _ => vec![],
     };
-    let lvl = if teams.is_empty() { own } else { "rounds" };
+    let lvl = if teams.is_empty() { level_for(s, party) } else { "rounds" };
     let contact = crate::contacts::for_session(&s.id, host);
     let name = match lvl {
         "none" | "basic" => shared_name(&s.id, lvl, s.name.as_deref(), contact.as_ref().map(|c| c.name.as_str())),

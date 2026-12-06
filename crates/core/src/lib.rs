@@ -14,6 +14,7 @@
 //! - `peer`: other machines running Dispatch: pairing, the wire, remote sessions, mirroring.
 //! - `contacts`: the address book: stable names for sessions, kept past discovery's window.
 //! - `transcript`: the last turns of a session's own record, for the session page.
+//! - `rules`: the user's rules between kinds of sessions, by machine and by harness.
 
 mod snapshot;
 pub mod about;
@@ -35,6 +36,7 @@ pub mod projects;
 pub mod proposals;
 pub mod reach;
 pub mod repo;
+pub mod rules;
 pub mod review;
 pub mod send;
 pub mod settings;

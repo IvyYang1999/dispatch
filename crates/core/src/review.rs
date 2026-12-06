@@ -53,6 +53,18 @@ pub fn word_mode() -> &'static str {
     }
 }
 
+/// What the user's letting a message through is worth for this copy, which arrived here: the
+/// most specific of the user's rules that says (`rules::word`), else `word_mode`.
+pub fn word_mode_for(l: &store::Letter) -> &'static str {
+    crate::rules::word(&crate::rules::Party::on(l.from_host.as_deref(), l.from_harness.as_deref()), || crate::rules::Party::here(l.to_harness.as_deref())).unwrap_or_else(word_mode)
+}
+
+/// When a message from `from` (a session here) to `to` waits for review: the most specific of
+/// the user's rules that says (`rules::review`), else the `review` setting.
+pub fn mode_for(from: &str, to: &Session) -> &'static str {
+    crate::rules::review(|| crate::rules::Party::here(send::sender_harness(from)), &crate::rules::Party::of(to)).unwrap_or_else(mode)
+}
+
 pub fn set_word_mode(m: &str) -> Result<&'static str> {
     let m = match m {
         "reviewed" => WORD_REVIEWED,
@@ -208,7 +220,7 @@ pub fn needed(store: &Store, from: &str, to: &Session) -> bool {
     if from == "app" || to.harness == Harness::Human || send::is_person(&to.id) || !app_installed(store) {
         return false;
     }
-    match mode() {
+    match mode_for(from, to) {
         OFF => false,
         ALL => true,
         // a sender Dispatch could not recognize is asked about every time: anyone can be "cli"
@@ -224,7 +236,7 @@ pub fn skipped(store: &Store, from: &str, to: &Session) -> Option<store::Mark> {
     if from == "app" || to.harness == Harness::Human || send::is_person(&to.id) {
         return None;
     }
-    let standing = mode() == NEW && app_installed(store) && send::recognized_sender(from) && standing(store, from, to);
+    let standing = mode_for(from, to) == NEW && app_installed(store) && send::recognized_sender(from) && standing(store, from, to);
     Some(store::Mark { state: if standing { store::MARK_STANDING } else { store::MARK_NONE }.into(), at: None, digest: None, signature: None })
 }
 
@@ -518,6 +530,67 @@ mod tests {
         // out of the team: asked about again
         crate::teams::change(|book| book.remove(&id, &format!("|{b}"))).unwrap();
         assert!(needed(&store, a, &here(b)) && !needed(&store, a, &there(c)));
+        crate::store::set_thread_root(None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The user's rules by machine and harness come before the settings for every session, the
+    /// more specific one first; a pair's and a team's choices come before them.
+    #[test]
+    fn rules_by_machine_and_harness_decide_before_the_settings() {
+        use crate::rules::{Party, Rule, Side};
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dispatch-review-rules-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let store = Store::open();
+        touch_app(&store);
+        let a = "aaaaaaaa-1111-4222-8333-444455556666";
+        let b = "bbbbbbbb-1111-4222-8333-444455556666";
+        let c = "cccccccc-1111-4222-8333-444455556666";
+        let side = |machine: Option<&str>, harness: Option<&str>| Side { machine: machine.map(str::to_string), harness: harness.map(str::to_string) };
+        let claude = |id: &str| session(id, Harness::Claude, None);
+        let codex = |id: &str| session(id, Harness::Codex, None);
+        assert!(needed(&store, a, &codex(b)) && needed(&store, a, &claude(c)), "no rule: as the setting says");
+
+        // messages to Codex threads go without the window; to Claude sessions as before
+        let to_codex = Rule { to: side(None, Some("codex")), review: Some("off".into()), ..Default::default() };
+        crate::rules::set_all(vec![to_codex.clone()]).unwrap();
+        assert!(!needed(&store, a, &codex(b)) && needed(&store, a, &claude(c)));
+        assert_eq!(skipped(&store, a, &codex(b)).unwrap().state, store::MARK_NONE, "it goes out saying nobody looked");
+        // a more specific rule wins whatever its place: from this machine to Codex, every time
+        let strict = Rule { from: side(Some("here"), None), to: side(None, Some("codex")), review: Some("all".into()), ..Default::default() };
+        crate::rules::set_all(vec![to_codex.clone(), strict]).unwrap();
+        assert!(needed(&store, a, &codex(b)));
+        // a team comes before the rules under "new", as it did before the setting
+        crate::rules::set_all(vec![Rule { to: side(None, Some("claude")), review: Some("new".into()), ..Default::default() }]).unwrap();
+        let member = |key: String| crate::teams::Member { key, name: String::new() };
+        crate::teams::change(|book| book.create("Shop", vec![member(format!("|{a}")), member(format!("|{c}"))])).unwrap();
+        assert!(!needed(&store, a, &claude(c)));
+
+        // a message to a Claude session that the rules say waits for its next turn
+        crate::rules::set_all(vec![Rule { to: side(None, Some("claude")), wake: Some(false), word: Some("trusted".into()), ..Default::default() }]).unwrap();
+        let send_as = |to: &str, review: bool| send::send(&store, send::Request { to: claude(to), from: a.into(), from_name: "A".into(), text: "hello".into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review, quiet: false, channel: None }).unwrap();
+        let sent = send_as(c, true);
+        let l = store.find(&sent.letter_id).unwrap().unwrap();
+        assert!(!l.wake, "quiet by the rule");
+        assert!(store.runs(&l.id).iter().any(|r| r.action == "rule" && r.result == "quiet"));
+        let reply = send_as(c, false);
+        assert!(store.find(&reply.letter_id).unwrap().unwrap().wake, "a reply still wakes: its session asked");
+        // the team let it through unseen, and the rule lets such a message speak for the user
+        assert_eq!(l.review.as_ref().unwrap().state, store::MARK_STANDING);
+        assert_eq!(word_mode(), WORD_REVIEWED);
+        assert!(send::users_word(&l), "the rule, not the setting");
+        crate::rules::set_all(vec![]).unwrap();
+        assert!(!send::users_word(&l), "without it, as the setting says");
+
+        // how much a reader reads: the session's own choice, then the rules, then the default
+        crate::rules::set_all(vec![Rule { from: side(None, Some("grok")), read: Some("none".into()), ..Default::default() }]).unwrap();
+        let grok = Party::here(Some("grok"));
+        assert_eq!(crate::share::level_for(&claude(b), &grok), "none");
+        assert_eq!(crate::share::level_for(&claude(b), &Party::here(Some("codex"))), "basic");
+        assert_eq!(crate::share::level_for(&claude(b), &Party::default()), "basic", "a reader nobody can place");
+        crate::share::set_level(b, None, "asks").unwrap();
+        assert_eq!(crate::share::level_for(&claude(b), &grok), "asks", "the user chose for this one session");
         crate::store::set_thread_root(None);
         let _ = fs::remove_dir_all(dir);
     }
