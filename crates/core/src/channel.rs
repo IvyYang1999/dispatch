@@ -245,7 +245,7 @@ pub fn posts(store: &Store, team: Option<&str>, limit: usize, me: Option<&str>) 
                 "created": first.created,
                 "body": first.body,
                 "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
-                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "named": l.wake, "held": store::pending(&l.status) && held_back(&book, l) })).collect::<Vec<_>>(),
+                "to": store::per_recipient(copies).into_iter().map(|(l, named)| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "named": named, "held": store::pending(&l.status) && !named && held_back(&book, l) })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -325,7 +325,7 @@ pub fn activity(store: &Store, team_id: &str, limit: usize) -> Result<Value> {
                 "created": first.created,
                 "body": first.body,
                 "named": first.channel.as_ref().map(|c| c.mentions.clone()).unwrap_or_default(),
-                "to": copies.iter().map(|l| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "kind": l.status, "held": store::pending(&l.status) && held_back(&book, l) })).collect::<Vec<_>>(),
+                "to": store::per_recipient(copies).into_iter().map(|(l, named)| json!({ "name": l.to_name, "status": crate::i18n::status_label(&l.status), "kind": l.status, "held": store::pending(&l.status) && !named && held_back(&book, l) })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -413,6 +413,40 @@ mod tests {
         // the user sets the team to reach every member: the waiting copy is handed over too
         crate::teams::change(|bk| bk.set_rules(&id, crate::teams::Rules { channel: crate::teams::CHANNEL_ALL.into(), ..Default::default() })).unwrap();
         assert_eq!(without_held_back(unread()).len(), 3);
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A post that reached one session twice (a Grok bot put in the team from two machines,
+    /// before 0.1.29) is one row: the copy that got furthest, named when either copy was.
+    #[test]
+    fn a_post_shows_each_recipient_once() {
+        let _g = crate::i18n::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("dispatch-team-once-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open();
+        let (a, c, d) = ("aaaa1111-0000-4000-8000-0000000000a1", "cccc3333-0000-4000-8000-0000000000c3", "dddd4444-0000-4000-8000-0000000000d4");
+        let id = crate::teams::change(|bk| bk.create("Shop", vec![Member { key: format!("|{a}"), name: "A".into() }, Member { key: format!("|{c}"), name: "C".into() }, Member { key: format!("|{d}"), name: "D".into() }])).unwrap();
+        let ch = format!("channel: {}\n", serde_json::to_string(&Channel { team: id.clone(), name: "Shop".into(), mentions: vec!["C".into()] }).unwrap());
+        let put = |n: &str, to: &str, wake: bool, status: &str, extra: &str| {
+            let mut l = crate::store::parse(&format!("---\nid: {n}\ndispatch_id: d-1\nfrom: {a}\nfrom_name: A\nto: {to}\nto_name: {to}\nurgency: 普通\nwake: {wake}\nstatus: {status}\ncreated: 2026-12-04 20:19\ndeadline: 2999-01-01 00:00\n{ch}{extra}---\nnew endpoint\n")).unwrap();
+            store.write_letter(&mut l).unwrap();
+        };
+        // C, named: replied through the other machine's copy, delivered here through this one
+        put("c1", c, false, store::REPLIED, "to_host: p1\nto_host_name: mini\n");
+        put("c2", c, true, store::DELIVERED_GROK, "");
+        // D, not named: delivered through one copy, the other still unread
+        put("d1", d, false, store::DELIVERED_GROK, "to_host: p1\nto_host_name: mini\n");
+        put("d2", d, false, store::UNREAD, "");
+        let row = |v: &Value| (v["name"].as_str().unwrap().to_string(), v["status"].as_str().unwrap().to_string(), v["named"].as_bool().unwrap());
+        let posts = posts(&store, Some(&id), 10, None).unwrap();
+        let to: Vec<(String, String, bool)> = posts["posts"][0]["to"].as_array().unwrap().iter().map(row).collect();
+        let label = |s: &str| crate::i18n::status_label(s).to_string();
+        assert_eq!(to, vec![(c.to_string(), label(store::REPLIED), true), (d.to_string(), label(store::DELIVERED_GROK), false)]);
+        let v = activity(&store, &id, 10).unwrap();
+        let kinds: Vec<&str> = v["entries"][0]["to"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, vec![store::REPLIED, store::DELIVERED_GROK], "the team page too");
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
     }

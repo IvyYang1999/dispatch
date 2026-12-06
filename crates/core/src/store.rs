@@ -40,6 +40,39 @@ pub fn pending(status: &str) -> bool {
     status == UNREAD || status == FAILED
 }
 
+/// How far a copy got: replied, read, delivered, waiting, held, not delivered, withdrawn.
+pub fn progress(status: &str) -> u8 {
+    match status {
+        REPLIED => 6,
+        READ_BY_HOOK => 5,
+        DELIVERED_INBOX | DELIVERED_CODEX | DELIVERED_GROK | DELIVERED_FEED => 4,
+        UNREAD => 3,
+        HELD | REVIEW => 2,
+        FAILED => 1,
+        _ => 0,
+    }
+}
+
+/// One copy per recipient session, in the order they first come: where one message reached
+/// the same session twice (before 0.1.29, a Grok bot put in a team from two machines got a
+/// copy through each), the copy that got furthest stands for both. With it, whether any of
+/// them was to wake it (the message named it).
+pub fn per_recipient<'a>(copies: impl IntoIterator<Item = &'a Letter>) -> Vec<(&'a Letter, bool)> {
+    let mut out: Vec<(&'a Letter, bool)> = vec![];
+    for l in copies {
+        match out.iter_mut().find(|(o, _)| o.to.eq_ignore_ascii_case(&l.to)) {
+            Some((o, wake)) => {
+                *wake |= l.wake;
+                if progress(&l.status) > progress(&o.status) {
+                    *o = l;
+                }
+            }
+            None => out.push((l, l.wake)),
+        }
+    }
+    out
+}
+
 /// `30m`, `2h`, `1d`, or plain minutes.
 pub fn parse_duration(s: &str) -> Option<chrono::Duration> {
     let s = s.trim().to_ascii_lowercase();

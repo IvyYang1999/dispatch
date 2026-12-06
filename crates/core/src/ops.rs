@@ -1369,6 +1369,8 @@ pub fn feed(store: &Store, limit: usize) -> Result<Value> {
                 replies.push(c);
             }
         }
+        // a session that got two copies (through two machines) is one recipient
+        let sent: Vec<&store::Letter> = store::per_recipient(sent).into_iter().map(|(c, _)| c).collect();
         let recipients: Vec<Value> = sent
             .iter()
             .map(|c| {
