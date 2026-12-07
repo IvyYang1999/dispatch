@@ -87,7 +87,7 @@ receipt read from the recipient's own transcript after a direct delivery:
 | kind | when |
 |---|---|
 | `queued` | status `未读`; the stage text carries the deadline |
-| `delivered` | a delivered status, or the transcript shows it queued behind the current turn |
+| `delivered` | a delivered status, or the transcript shows it queued for the session's next step |
 | `working` | the transcript shows the session started the turn that holds it |
 | `replied` | a reply copy exists, or the transcript shows that turn finished |
 | `failed` | status `没送到` |

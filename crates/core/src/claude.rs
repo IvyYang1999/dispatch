@@ -3,10 +3,13 @@
 //! Claude Code lists each live session in `~/.claude/sessions/<pid>.json` with a
 //! Unix socket (`messagingSocketPath`) and, since 2.1, a key file
 //! `<pid>.<sha256(socket)>.key` whose `peerToken` a sender presents first. A
-//! message written to the socket queues behind the session's current turn
-//! (priority "next"). A session in bypass-permissions mode holds it for a
-//! while instead, waiting for an approval the app has no place for, so a
-//! message only counts as handed over once the transcript shows it queued.
+//! message written to the socket (priority "next") is read at the session's
+//! next step: between tool calls of a running turn, or in a new turn when it is
+//! idle. A session that bypasses permission prompts holds it instead, because
+//! Dispatch does not attest a permission mode (`senderMode`) and Claude Code
+//! delivers to such a session only from one that bypasses too; the app has no
+//! place to approve a held message, so a message only counts as handed over
+//! once the transcript shows it queued.
 
 use crate::model::{home_dir, is_uuid, now_ms};
 use anyhow::{Context, Result};

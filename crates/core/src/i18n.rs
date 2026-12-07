@@ -169,7 +169,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "notify.unanswered" => ("{to} 处理完了，但没有回复", "{to} finished without replying"),
         "stage.working" => ("处理中", "Working on it"),
         "stage.stopped" => ("已送达，这一轮被中断了，没有处理完", "Delivered; its turn was stopped before it finished"),
-        "stage.queued_after_turn" => ("已送达（排在本轮之后）", "Delivered, queued behind the current turn"),
+        "stage.queued_after_turn" => ("已送达（下一步就会读到）", "Delivered: read at its next step"),
         "stage.delivered_hook" => ("已送达（hook 递的）", "Delivered by the hook"),
         "stage.delivered" => ("已送达", "Delivered"),
         "stage.queued_codex" => ("已入队", "Queued in Codex"),
@@ -469,7 +469,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "send.refuse" => ("它拒收其他程序的消息；留在收件箱，等 hook 递", "It refuses messages from other programs; kept in the store for the hook"),
         "send.unreachable" => ("消息入口连不上（可能是过期记录）；留在收件箱，等 hook 递", "Its inbox could not be reached (a stale record, perhaps); kept in the store for the hook"),
         "send.written_nowait" => ("已写入消息入口，未等确认", "Written to its inbox; did not wait for confirmation"),
-        "send.queued" => ("已送达：会话已把它排在当前这一轮之后", "Delivered: the session queued it behind its current turn"),
+        "send.queued" => ("已送达：会话下一步就会读到，正在跑的一轮里在两次工具调用之间，空闲时开始新的一轮", "Delivered: the session reads it at its next step, between tool calls of a running turn or in a new turn when idle"),
         // a message that counts as the user's own request (`send::users_word`): the line under the
         // header says why; this says what follows from it, and where it ends
         "send.envelope_word" => (

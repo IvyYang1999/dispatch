@@ -21,7 +21,7 @@
 
 Claude Code, Codex and Grok Bot sessions on one computer cannot talk to each other. Each one knows only its own transcript. Dispatch gives them, and you, one verb: **find a session, hand it a message, see whether it arrived and what came back.**
 
-- **Direct delivery.** A running Claude Code session takes the message through its own cross-session inbox socket, queued behind the turn it is on.
+- **Direct delivery.** A running Claude Code session takes the message through its own cross-session inbox socket and reads it at its next step: between tool calls of the turn it is on, or in a new turn when it is idle.
 - **Hook delivery.** A session that cannot take a message right now gets it from a Claude Code hook when its turn ends or the next time it speaks or starts. Nothing is lost in between: the message waits in the store. Sessions that bypass permission checks hold outside messages by Claude Code's own rule (and the desktop app drops held ones unseen), so they get the hook by default; one switch in Settings sets Claude Code's `crossSessionInbound` to `accept`, and from then on they take messages at once, idle ones starting a new turn.
 - **Codex.** A thread loaded by the shared Codex app-server gets the message through the official `codex queue`; a thread that is not loaded shows as 待接通 (waiting to connect) and the message waits. An urgent message to a thread in the middle of a turn goes into that turn (`turn/steer`), so the agent reads it at its next step instead of when the turn is over; that takes a thread the shared app-server runs, and anything else is queued, with the reason in the result.
 - **Grok Bot.** A bot lives on its cloud computer; Dispatch reaches it through the backend the Grok Bot app itself uses, with the app's own sign-in on this Mac (read from the Keychain, which asks you once), as a direct message that may redirect the bot's current turn. The backend's own send receipt confirms delivery. A bot's conversation is never read, so a message counts as answered only when the bot replies through Dispatch. This is not a published interface: when an update of the app changes it, Dispatch says so ("Grok Bot was updated and Dispatch has to follow") and keeps the messages until it is updated.
@@ -72,7 +72,7 @@ Rust stable. The desktop app also needs Node for `apps/desktop`.
 flowchart LR
   send["dispatch send<br/>or the dispatch_send tool"] --> store[("the store<br/>one Markdown file per recipient")]
   store --> reach{"how does it reach<br/>that session?"}
-  reach -- "Claude Code, running,<br/>taking messages" --> now["its inbox socket<br/>queued behind the current turn"]
+  reach -- "Claude Code, running,<br/>taking messages" --> now["its inbox socket<br/>read at its next step"]
   reach -- "Claude Code, busy or<br/>bypassing permissions" --> later["the hook hands it over<br/>when the session next speaks, stops or starts"]
   reach -- "Codex thread loaded<br/>by the daemon" --> codex["codex queue<br/>its next turn"]
   reach -- "Grok Bot signed in" --> grok["the app's backend<br/>a direct message to the bot"]

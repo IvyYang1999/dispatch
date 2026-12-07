@@ -21,7 +21,7 @@
 
 同一台电脑上的 Claude Code、Codex、Grok Bot 会话互相说不上话，每一个只知道自己的对话记录。Dispatch 给它们（也给你）一个动词：**找到一个会话，把消息递给它，看它收到没有、回了什么。**
 
-- **直投。** 正在运行的 Claude Code 会话通过它自己的跨会话消息入口（本地 socket）收消息，排在它当前这一轮之后。
+- **直投。** 正在运行的 Claude Code 会话通过它自己的跨会话消息入口（本地 socket）收消息，下一步就读到：正在跑的一轮里在两次工具调用之间读到，空闲时开始新的一轮。
 - **hook 代递。** 会话此刻收不了，消息先留在收件箱里，Claude Code 的 hook 在它本轮结束、下次说话或启动时递过去。中间不丢。跳过权限确认的会话按 Claude Code 自己的规则会扣下外来消息（桌面 App 里还会悄悄丢掉），所以默认走 hook；设置里一个开关把 Claude Code 的 `crossSessionInbound` 设为 `accept`，之后它们立即收消息，空闲的会话直接开始新一轮。
 - **Codex。** 共享 app-server daemon 已挂载的线程，走官方 `codex queue` 投递；没挂载的线程显示「待接通」，消息留着等。
 - **Grok Bot。** Bot 在它的云电脑上；Dispatch 借桌面 App 用的那个网关送进去，由 `gbot` 命令行（`npm i -g grok-bot-cli`）驱动，等于一条直接消息，可能打断它当前这一轮。回执从 Bot 的对话记录读。
@@ -70,7 +70,7 @@ Rust stable；桌面 App 另需 Node（`apps/desktop`）。
 flowchart LR
   send["dispatch send<br/>或 dispatch_send 工具"] --> store[("收件箱<br/>每个收件人一个 Markdown 文件")]
   store --> reach{"怎么送到<br/>那个会话？"}
-  reach -- "Claude Code 在跑，<br/>能收" --> now["它的消息入口<br/>排在当前这一轮之后"]
+  reach -- "Claude Code 在跑，<br/>能收" --> now["它的消息入口<br/>下一步就读到"]
   reach -- "Claude Code 正忙，<br/>或跳过了权限确认" --> later["hook 代递<br/>它下次说话、停下或启动时"]
   reach -- "Codex 线程<br/>已挂在 daemon 上" --> codex["codex queue<br/>它的下一轮"]
   reach -- "Grok Bot 已登录，<br/>装了 gbot" --> grok["gbot send<br/>给 Bot 的直接消息"]
