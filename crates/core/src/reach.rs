@@ -44,13 +44,13 @@ const KEYS: &[&str] = &[
     "reach.grok_nocli", "reach.grok_now", "reach.antigravity_now", "reach.antigravity_closed", "reach.antigravity_noapp", "reach.nosocket_later", "reach.nosocket_none", "reach.human", "reach.peer_offline", "reach.checking",
 ];
 
+/// Reach texts an older version wrote, and the key that says the same thing now.
+const BEFORE: &[(&str, &str)] = &[("reach.codex_queue_before", "reach.codex_queue")];
+
 /// A reach another machine worked out, its text in this machine's language when it is one of
 /// ours (a text with a detail filled in, like the Grok gateway's error, stays as it came).
 pub fn localized(mut r: Reach) -> Reach {
-    if let Some(key) = KEYS.iter().find(|k| {
-        let (zh, en) = crate::i18n::pair(k);
-        r.text == zh || r.text == en
-    }) {
+    if let Some(key) = key_of(&r) {
         r.text = t(key).into();
     }
     r
@@ -71,10 +71,11 @@ pub struct Plain {
 
 /// The reach text's key, in whichever language it was written (here or on another machine).
 fn key_of(r: &Reach) -> Option<&'static str> {
-    KEYS.iter().copied().find(|k| {
+    let said = |k: &str| {
         let (zh, en) = crate::i18n::pair(k);
         r.text == zh || r.text == en
-    })
+    };
+    KEYS.iter().copied().find(|k| said(k)).or_else(|| BEFORE.iter().find(|(old, _)| said(old)).map(|(_, now)| *now))
 }
 
 fn plain_of(kind: &str, title: &str, detail: String, todo: Option<String>) -> Plain {

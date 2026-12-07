@@ -433,7 +433,9 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
             Ok(qid) => {
                 store.set_status(letter, store::DELIVERED_CODEX)?;
                 store.append_run(&letter.id, "codex", "queued", &format!("thread/queue/add {qid}"))?;
-                Ok(report("inbox", told(t("send.codex_queued_open").into())))
+                // who opens it when it is not open, as `reach::plain` says it
+                let opens = if crate::wake::mode() == "auto" && !crate::wake::handed_back(&to.id) { "send.codex_opens_auto" } else { "send.codex_opens_user" };
+                Ok(report("inbox", told(format!("{}{}", t("send.codex_queued_open"), t(opens)))))
             }
             Err(e) => {
                 store.append_run(&letter.id, "codex", "failed", &format!("{e:#}"))?;
