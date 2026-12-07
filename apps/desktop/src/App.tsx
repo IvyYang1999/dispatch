@@ -4142,6 +4142,22 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
                 <button className="btn btn--primary btn--small" disabled={busy !== null || !st?.claude_cli} title={st?.claude_cli ? undefined : t('welcome.agents.noClaude')} onClick={() => run('claude', () => api.installPlugin('claude'))}>{busy === 'claude' ? t('setup.installing') : t('setup.installPlugin')}</button>
               )}
             </WelcomeAgent>
+            <div className="wagent wagent--pref">
+              <div className="wagent__main">
+                <span className="wagent__name">
+                  {t('settings.inbound')}
+                  <span className="step__optional">{t('setup.optional')}</span>
+                </span>
+                <span className="wagent__state">{st?.inbound && st.inbound !== 'accept' ? `${t('settings.inboundOther', { v: st.inbound })} ` : ''}{t('welcome.agents.inbound')}</span>
+                <More label={t('setup.details')}>
+                  <span className="wagent__state">{t('settings.inboundSub')}</span>
+                </More>
+              </div>
+              <span className="seg seg--small">
+                <button data-active={st?.inbound === 'accept' || undefined} disabled={busy !== null || !st} onClick={() => run('inbound', () => api.setInbound(true))}>{t('settings.notifyOn')}</button>
+                <button data-active={(!!st && st.inbound !== 'accept') || undefined} disabled={busy !== null || !st} onClick={() => run('inbound', () => api.setInbound(false))}>{t('settings.notifyOff')}</button>
+              </span>
+            </div>
             {st?.codex ? (
               <WelcomeAgent harness="Codex" name="Codex" done={codexDone} state={codexDone ? t('welcome.agents.ready') : t('welcome.agents.codexTodo')}>
                 <button className="btn btn--primary btn--small" disabled={busy !== null || !st?.bundled_cli} onClick={() => run('codex', api.installCli)}>{busy === 'codex' ? t('setup.installing') : t('setup.register')}</button>
