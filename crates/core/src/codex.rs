@@ -137,6 +137,19 @@ pub fn daemon_socket() -> PathBuf {
     home_dir().join(".codex").join("app-server-control").join("app-server-control.sock")
 }
 
+/// The server answered a call with an error: it did not do what was asked. Any other failure
+/// of a call (no answer in time, the connection gone) leaves open whether it did.
+#[derive(Debug)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// A JSON-RPC session with an app-server: `shared` when it is the daemon every Codex client
 /// on this machine can share, false when it is a private server we spawned (reads only).
 enum Transport {
@@ -253,7 +266,7 @@ impl Server {
             let Some(text) = self.read_text(remaining).with_context(|| format!("{method}: no answer"))? else { continue };
             let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
             if msg.get("method").is_none() && msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
-                if let Some(e) = msg.get("error") { return Err(anyhow!("{method}: {e}")); }
+                if let Some(e) = msg.get("error") { return Err(Refused(format!("{method}: {e}")).into()); }
                 return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
             }
             // Most notifications do not matter to a question; what someone following the thread
@@ -796,6 +809,103 @@ fn queue_add_on(srv: &mut Server, thread_id: &str, text: &str, client_id: &str) 
     q["id"].as_str().map(str::to_string).ok_or_else(|| anyhow!("Codex answered without a queue id"))
 }
 
+/// What came of putting a message into the turn a thread is running.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Steer {
+    /// It is in the running turn, by that turn's id: the agent reads it at its next step.
+    Into(String),
+    /// Not put in: the thread is not in the middle of a turn here, or Codex said no. Queueing it
+    /// instead is safe.
+    Not(NotSteered),
+    /// Asked, and no clean answer came: it may be in the turn. Look at the thread's record
+    /// before queueing it as well.
+    Unknown(String),
+}
+
+/// Why a message did not go into a running turn.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotSteered {
+    /// No shared Codex daemon to ask.
+    NoDaemon,
+    /// The thread is not in the middle of a turn: the queue starts it at once.
+    Idle,
+    /// The server runs the thread but does not take input for it from outside.
+    Closed,
+    /// Codex refused, or could not be asked (the turn ended just then, an older Codex): why.
+    Refused(String),
+}
+
+impl NotSteered {
+    /// How the run log says it.
+    pub fn log(&self) -> String {
+        match self {
+            NotSteered::NoDaemon => "no shared Codex daemon".into(),
+            NotSteered::Idle => "no turn in progress".into(),
+            NotSteered::Closed => "the daemon takes no direct input for this thread".into(),
+            NotSteered::Refused(why) => why.clone(),
+        }
+    }
+}
+
+/// Whether a thread, as `thread/read` gives it, is in the middle of a turn that can take input.
+fn steerable(thread: &Value) -> std::result::Result<(), NotSteered> {
+    if thread["status"]["type"].as_str() != Some("active") {
+        return Err(NotSteered::Idle);
+    }
+    if thread["canAcceptDirectInput"].as_bool() == Some(false) {
+        return Err(NotSteered::Closed);
+    }
+    Ok(())
+}
+
+/// The turn in progress, from the newest turn `thread/turns/list` gives.
+fn running_turn(latest: &Value) -> std::result::Result<String, NotSteered> {
+    let turn = latest["data"].as_array().and_then(|a| a.first()).ok_or(NotSteered::Idle)?;
+    if turn["status"].as_str() != Some("inProgress") {
+        return Err(NotSteered::Idle);
+    }
+    turn["id"].as_str().map(str::to_string).ok_or(NotSteered::Idle)
+}
+
+/// Put a message into the turn a thread is running (`turn/steer`), so the agent reads it at its
+/// next step and not only when the turn is over. Only on the shared daemon, for a thread it has
+/// loaded: that is the server running the thread. A thread another process runs (one that
+/// Codex desktop runs by itself) cannot be reached from here, and is queued instead.
+/// `client_id` is the message's id, as Codex records it.
+pub fn steer(thread_id: &str, text: &str, client_id: &str) -> Steer {
+    match Server::shared() {
+        Ok(mut srv) => steer_on(&mut srv, thread_id, text, client_id),
+        Err(_) => Steer::Not(NotSteered::NoDaemon),
+    }
+}
+
+fn steer_on(srv: &mut Server, thread_id: &str, text: &str, client_id: &str) -> Steer {
+    let asked = |e: anyhow::Error| Steer::Not(NotSteered::Refused(format!("{e:#}")));
+    let thread = match srv.thread(thread_id) {
+        Ok(t) => t,
+        Err(e) => return asked(e),
+    };
+    if let Err(why) = steerable(&thread) {
+        return Steer::Not(why);
+    }
+    let latest = match srv.call("thread/turns/list", json!({ "threadId": thread_id, "limit": 1, "itemsView": "notLoaded" }), Duration::from_secs(10)) {
+        Ok(l) => l,
+        Err(e) => return asked(e),
+    };
+    let turn = match running_turn(&latest) {
+        Ok(t) => t,
+        Err(why) => return Steer::Not(why),
+    };
+    // the turn may end between the look and the ask: then Codex refuses, as the expected turn
+    // is no longer the running one, and the message is queued
+    let params = json!({ "threadId": thread_id, "expectedTurnId": turn, "clientUserMessageId": client_id, "input": [{ "type": "text", "text": text, "text_elements": [] }] });
+    match srv.call("turn/steer", params, Duration::from_secs(20)) {
+        Ok(r) => Steer::Into(r["turnId"].as_str().unwrap_or(&turn).to_string()),
+        Err(e) if e.downcast_ref::<Refused>().is_some() => asked(e),
+        Err(e) => Steer::Unknown(format!("{e:#}")),
+    }
+}
+
 /// Where each thread's rollout file is. A file found stays where it is; one not found is looked
 /// for again after half a minute. Walking the whole sessions folder for every copy on every
 /// refresh was a large part of the app's idle work.
@@ -1169,6 +1279,68 @@ mod tests {
         // its turn ran and it left the queue: the next one, if that does not go by itself either
         assert_eq!(when_idle(&q(&["b"]), secs(1), &told, Some(secs(40))), Idle::Wait);
         assert_eq!(when_idle(&q(&["b"]), secs(6), &told, Some(secs(45))), Idle::Start("b".into()));
+    }
+
+    #[test]
+    fn only_a_turn_in_progress_is_steered() {
+        let thread = |status: Value, direct: Option<bool>| json!({ "id": "t", "status": status, "canAcceptDirectInput": direct });
+        let active = json!({ "type": "active", "activeFlags": [] });
+        assert_eq!(steerable(&thread(active.clone(), Some(true))), Ok(()));
+        // an older Codex does not say: it is asked, and says no itself if it must
+        assert_eq!(steerable(&thread(active.clone(), None)), Ok(()));
+        assert_eq!(steerable(&thread(active.clone(), Some(false))), Err(NotSteered::Closed));
+        assert_eq!(steerable(&thread(json!({ "type": "idle" }), Some(true))), Err(NotSteered::Idle));
+        assert_eq!(steerable(&thread(json!({ "type": "notLoaded" }), None)), Err(NotSteered::Idle));
+        // waiting on the user's approval is still the middle of a turn
+        assert_eq!(steerable(&thread(json!({ "type": "active", "activeFlags": ["waitingOnApproval"] }), Some(true))), Ok(()));
+
+        let turns = |list: Value| json!({ "data": list, "nextCursor": null });
+        assert_eq!(running_turn(&turns(json!([{ "id": "019a", "status": "inProgress", "items": [] }]))), Ok("019a".into()));
+        assert_eq!(running_turn(&turns(json!([{ "id": "019a", "status": "completed", "items": [] }]))), Err(NotSteered::Idle));
+        assert_eq!(running_turn(&turns(json!([]))), Err(NotSteered::Idle));
+    }
+
+    /// A refusal is told apart from a call that got no answer: only the second may have done it.
+    #[test]
+    fn a_refusal_is_not_an_unknown() {
+        let refused: anyhow::Error = Refused("turn/steer: {\"code\":-32600}".into()).into();
+        assert!(refused.downcast_ref::<Refused>().is_some());
+        assert_eq!(format!("{refused:#}"), "turn/steer: {\"code\":-32600}");
+        let silent = anyhow!("turn/steer: no answer within 20s");
+        assert!(silent.downcast_ref::<Refused>().is_none());
+    }
+
+    /// Against a real Codex: a thread the shared daemon runs, in the middle of a long turn (ask
+    /// it for something that takes a minute), its id in `DISPATCH_PROBE_THREAD`. The message goes
+    /// into that turn and shows in the thread's record as taken in it.
+    #[test]
+    #[ignore]
+    fn probe_steer() {
+        let id = std::env::var("DISPATCH_PROBE_THREAD").unwrap();
+        let marker = format!("probe-steer-{}", now_ms());
+        let text = format!("Dispatch steer probe ({marker}): no action needed, just say you saw it when you are done.");
+        let began = Instant::now();
+        let out = steer(&id, &text, &marker);
+        eprintln!("{out:?} after {:.1}s", began.elapsed().as_secs_f32());
+        let Steer::Into(turn) = out else { panic!("not steered: {out:?}") };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = receipt(&id, &marker);
+        while seen == Receipt::NotFound && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(500));
+            seen = receipt(&id, &marker);
+        }
+        eprintln!("turn {turn}: {seen:?}");
+        assert!(matches!(seen, Receipt::Started | Receipt::Completed), "taken in the running turn");
+    }
+
+    /// Against a real Codex: the same thread once its turn is over. Nothing is put in.
+    #[test]
+    #[ignore]
+    fn probe_steer_idle() {
+        let id = std::env::var("DISPATCH_PROBE_THREAD").unwrap();
+        let out = steer(&id, "Dispatch steer probe: this should not arrive.", &format!("probe-idle-{}", now_ms()));
+        eprintln!("{out:?}");
+        assert_eq!(out, Steer::Not(NotSteered::Idle));
     }
 
     /// Against a real Codex: a thread nobody has open whose queue was left behind by an

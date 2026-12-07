@@ -1726,7 +1726,7 @@ function Compose({ presetTo, onSent }: { presetTo?: string; onSent: () => void }
         <textarea className="body" rows={6} placeholder={t('compose.bodyPlaceholder')} value={text} onChange={(e) => setText(e.target.value)} />
         <div className="form__row">
           <span className="label">{t('compose.urgency')}</span>
-          <span className="seg">
+          <span className="seg" title={t('compose.urgencyHint')}>
             {URGENCIES.map((u) => (
               <button key={u} data-active={urgency === u || undefined} onClick={() => setUrgency(u)}>{t(`urgency.${u}` as const)}</button>
             ))}

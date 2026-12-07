@@ -415,6 +415,16 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
         return fail(store, letter, "codex", "codex not installed", t("send.failed_codex_nocli").into(), report);
     }
     let loaded = st.daemon && st.loaded.contains(&to.id);
+    // an urgent message goes into the turn the thread is running, rather than after it
+    let before = if store::urgency_stored(&letter.urgency) == store::URGENCY_URGENT {
+        match steer_codex(store, to, letter, loaded)? {
+            Steered::In => return Ok(report("inbox", t("send.codex_steered").into())),
+            Steered::Queue(why) => why,
+        }
+    } else {
+        String::new()
+    };
+    let told = |text: String| format!("{before}{text}");
     if !loaded && !(allow_resume && st.daemon) {
         // Codex's own queue: whichever Codex process has the thread open (the desktop app
         // included) takes it when the thread is idle; one nobody has open waits to be opened.
@@ -423,11 +433,11 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
             Ok(qid) => {
                 store.set_status(letter, store::DELIVERED_CODEX)?;
                 store.append_run(&letter.id, "codex", "queued", &format!("thread/queue/add {qid}"))?;
-                Ok(report("inbox", t("send.codex_queued_open").into()))
+                Ok(report("inbox", told(t("send.codex_queued_open").into())))
             }
             Err(e) => {
                 store.append_run(&letter.id, "codex", "failed", &format!("{e:#}"))?;
-                Ok(report("stored", t("send.codex_failed").replace("{err}", &format!("{e:#}"))))
+                Ok(report("stored", told(t("send.codex_failed").replace("{err}", &format!("{e:#}")))))
             }
         };
     }
@@ -436,11 +446,63 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
         Ok(out) => {
             store.set_status(letter, store::DELIVERED_CODEX)?;
             store.append_run(&letter.id, "codex", "queued", &format!("{}{}", if out.resumed { "resumed; " } else { "" }, out.detail))?;
-            Ok(report("inbox", if loaded { t("send.codex_queued").into() } else if out.resumed { t("send.codex_queued_resumed").into() } else { t("send.codex_queued_unconfirmed").replace("{detail}", &out.detail) }))
+            Ok(report("inbox", told(if loaded { t("send.codex_queued").into() } else if out.resumed { t("send.codex_queued_resumed").into() } else { t("send.codex_queued_unconfirmed").replace("{detail}", &out.detail) })))
         }
         Err(e) => {
             store.append_run(&letter.id, "codex", "failed", &format!("{e:#}"))?;
-            Ok(report("stored", t("send.codex_failed").replace("{err}", &format!("{e:#}"))))
+            Ok(report("stored", told(t("send.codex_failed").replace("{err}", &format!("{e:#}")))))
+        }
+    }
+}
+
+/// What came of trying to put an urgent message into a Codex thread's running turn.
+enum Steered {
+    In,
+    /// Queue it as any other; the text goes before what the queue says (empty when there is
+    /// nothing to explain: no turn was running, so the queue takes it at once).
+    Queue(String),
+}
+
+/// An urgent message to a Codex thread goes into the turn it is running (`turn/steer`), when
+/// this machine's shared daemon runs the thread and a turn is under way. Anything else is
+/// queued, and the sender is told why when it matters: the thread is run elsewhere (Codex
+/// desktop by itself), or Codex said no. Asked with no answer, the thread's record decides:
+/// queueing a message that already went in would hand it over twice.
+fn steer_codex(store: &Store, to: &Session, letter: &mut Letter, loaded: bool) -> Result<Steered> {
+    use crate::codex::{NotSteered, Steer};
+    if !loaded {
+        store.append_run(&letter.id, "codex", "not steered", "the shared daemon does not run this thread")?;
+        return Ok(Steered::Queue(t("send.codex_steer_elsewhere").into()));
+    }
+    let steered = |store: &Store, letter: &mut Letter, how: String| -> Result<Steered> {
+        store.set_status(letter, store::DELIVERED_CODEX)?;
+        store.append_run(&letter.id, "codex", "steered", &how)?;
+        Ok(Steered::In)
+    };
+    match crate::codex::steer(&to.id, &envelope(letter), &letter.id) {
+        Steer::Into(turn) => steered(store, letter, format!("turn/steer into {turn}")),
+        Steer::Not(why) => {
+            store.append_run(&letter.id, "codex", "not steered", &why.log())?;
+            Ok(Steered::Queue(match why {
+                NotSteered::Idle => String::new(),
+                NotSteered::Closed | NotSteered::NoDaemon => t("send.codex_steer_elsewhere").into(),
+                NotSteered::Refused(e) => t("send.codex_steer_refused").replace("{err}", &e),
+            }))
+        }
+        Steer::Unknown(e) => {
+            let marker = crate::model::short_id(&letter.id);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if crate::codex::receipt(&to.id, &marker) != crate::codex::Receipt::NotFound {
+                    return steered(store, letter, format!("turn/steer unanswered ({e}); in the thread's record"));
+                }
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            store.append_run(&letter.id, "codex", "not steered", &format!("no answer, not in the thread's record: {e}"))?;
+            Ok(Steered::Queue(t("send.codex_steer_unknown").into()))
         }
     }
 }

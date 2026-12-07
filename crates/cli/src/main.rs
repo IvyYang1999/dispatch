@@ -38,7 +38,7 @@ enum Cmd {
         /// Who it is from, when not run inside a session: a name such as a Grok bot's, which always waits for review (defaults to the session running this, else "cli"; never "app", and never another Claude Code session or Codex thread)
         #[arg(long)]
         from: Option<String>,
-        /// normal or urgent
+        /// normal or urgent. Urgent: a Codex thread in the middle of a turn gets it inside that turn (when the shared Codex daemon runs it), and it counts as not delivered after 1 h instead of 24 h
         #[arg(long, default_value = "normal")]
         urgency: String,
         /// Do not wait for the transcript to confirm the queue

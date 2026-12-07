@@ -87,7 +87,9 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    Dispatch's list, so always give one (`--title` on the command line). Write
    the `text` like a brief to a colleague: what you need, any ids or paths, by
    when, and that they can answer with `dispatch_reply`. Keep the dispatch_id
-   from the result.
+   from the result. Leave `urgency` at normal unless it cannot wait: an urgent
+   message to a Codex thread in the middle of a turn goes into that turn
+   instead of after it (the result says when it could not and was queued).
    If the user reviews messages before they leave, a recipient comes back with
    route `review`: the message is held on this machine until the user chooses
    Send in Dispatch's review window (the user decides when this applies:
