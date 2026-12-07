@@ -142,6 +142,30 @@ fn clip(text: &str) -> String {
     }
 }
 
+/// What the agent said in a round, as much as fits: its last words first (that is where the
+/// answer is; what comes before them is mostly "let me look at X" on the way there), then the
+/// ones before them, latest first, while they fit. A first line "…" says something earlier was
+/// left out.
+fn answer_of(replies: &[crate::transcript::Turn]) -> String {
+    let said: Vec<&str> = replies.iter().map(|r| r.text.trim()).filter(|t| !t.is_empty()).collect();
+    let Some((last, before)) = said.split_last() else { return String::new() };
+    let mut kept = vec![clip(last)];
+    let mut used = kept[0].chars().count();
+    let mut left_out = false;
+    for t in before.iter().rev() {
+        let n = t.chars().count() + 2;
+        if used + n > CLIP {
+            left_out = true;
+            break;
+        }
+        kept.push(t.to_string());
+        used += n;
+    }
+    kept.reverse();
+    let text = kept.join("\n\n");
+    if left_out { format!("…\n\n{text}") } else { text }
+}
+
 // Display names can fall back to the first prompt. Shared identities must use only an
 // explicit name (the address book takes precedence), or the short id when none was given.
 fn shared_name(id: &str, lvl: &str, explicit: Option<&str>, contact: Option<&str>) -> String {
@@ -377,7 +401,7 @@ pub fn context_by(s: &Session, reader: Option<&str>, party: &crate::rules::Party
         }).collect();
         let rounds: Vec<Value> = fresh
             .iter()
-            .map(|r| json!({ "at": round_at(r).map(|a| a.to_rfc3339()), "question": r.user.as_ref().map(|u| clip(&u.text)), "answer": clip(&r.replies.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n")) }))
+            .map(|r| json!({ "at": round_at(r).map(|a| a.to_rfc3339()), "question": r.user.as_ref().map(|u| clip(&u.text)), "answer": answer_of(&r.replies) }))
             .collect();
         if let Some(p) = &pair {
             if let Some(newest) = latest.iter().filter_map(round_at).max() {
@@ -602,6 +626,26 @@ mod tests {
         assert!(none.get("rounds").is_none() && !none.to_string().contains("QUESTION"), "{none}");
         crate::store::set_thread_root(None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_round_keeps_the_agents_last_words_first() {
+        let said = |texts: &[&str]| texts.iter().map(|t| crate::transcript::Turn { role: "assistant".into(), text: t.to_string(), at: None, via_dispatch: false, from_agent: None }).collect::<Vec<_>>();
+        // short: all of it, in order
+        assert_eq!(answer_of(&said(&["Let me look at the logs.", "Found it: the port was taken."])), "Let me look at the logs.\n\nFound it: the port was taken.");
+        // the work on the way is long: the conclusion stays, and a line says something was left out
+        let long = "x".repeat(700);
+        assert_eq!(answer_of(&said(&["Let me look.", &long, "Fixed in abc123."])), "…\n\nFixed in abc123.");
+        let middle = "y".repeat(500);
+        assert_eq!(answer_of(&said(&[&long, &middle, "Done."])), format!("…\n\n{middle}\n\nDone."));
+        // a long last answer is cut at its end, as before; what came before it is left out
+        let last = answer_of(&said(&["Looking.", &"z".repeat(900)]));
+        assert!(last.starts_with("…\n\nzzz") && last.ends_with('…') && last.chars().count() == CLIP + 4, "{last}");
+        let alone = answer_of(&said(&[&"z".repeat(900)]));
+        assert!(alone.starts_with("zzz") && alone.chars().count() == CLIP + 1);
+        // nothing said, or only blanks
+        assert_eq!(answer_of(&said(&[])), "");
+        assert_eq!(answer_of(&said(&["  ", "Done."])), "Done.");
     }
 
     #[test]
