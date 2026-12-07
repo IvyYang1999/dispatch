@@ -652,7 +652,12 @@ pub fn find(query: &str) -> Value {
     let hook_on = hook::installed();
     let book = crate::about::View::load();
     let filing = crate::projects::load();
-    let all = find_sessions(query);
+    let mut all = find_sessions(query);
+    // the caller nearly always matches a search for its own work: it is not a candidate
+    let me = caller().map(|c| c.id);
+    let before = all.len();
+    all.retain(|(s, _)| !(s.host.is_none() && me.as_deref().is_some_and(|id| s.id.eq_ignore_ascii_case(id))));
+    let left_me_out = all.len() < before;
     let count = all.len();
     let mates = Mates::load();
     let out: Vec<Value> = all
@@ -660,13 +665,20 @@ pub fn find(query: &str) -> Value {
         .take(FIND_MAX)
         .map(|(s, r)| {
             let mut v = with_reason(s, r, hook_on, &book, &filing);
+            let words = discover::matched_words(query, s, &book, &filing);
+            if !words.is_empty() {
+                v["matched"] = Value::Object(words.into_iter().map(|(w, f)| (w, json!(f))).collect());
+            }
             mates.tag(s, &mut v);
             v
         })
         .collect();
-    let mut note = "Send only when exactly one candidate is the right one; otherwise ask the user or refine the query. Sessions of any age are searched; every word of the query must match. A session is also found by what it was asked lately (reason `asked`), so words for the work itself are worth trying when a name is not known. `about` says what a candidate is for and `active` how long ago it last did anything: one that has not been active for weeks has probably lost its context. `roles` are things a candidate answers for that have no session of their own (a scheduled task, a bot): write to that session about them.".to_string();
+    let mut note = "Send only when exactly one candidate is the right one; otherwise ask the user or refine the query. Sessions of any age are searched; every word of the query must match, and `matched` says where each word was found (`reason` is the strongest of those). A session is also found by what it was asked lately (reason `asked`), so words for the work itself are worth trying when a name is not known. `about` says what a candidate is for and `active` how long ago it last did anything: one that has not been active for weeks has probably lost its context. `roles` are things a candidate answers for that have no session of their own (a scheduled task, a bot): write to that session about them.".to_string();
     if out.iter().any(|v| v.get("team").is_some()) {
         note.push_str(" `team` names the team(s) a candidate is in with you: the user put you together, and a message between you is delivered without their review window.");
+    }
+    if left_me_out {
+        note.push_str(" You matched as well and are left out: every candidate is another session.");
     }
     if count > out.len() {
         note = format!("{count} sessions matched; these are the {} most relevant. Add a word to narrow it down. {note}", out.len());
@@ -943,12 +955,47 @@ fn notify_among(store: &Store, letters: &[store::Letter], after_secs: i64) -> Re
                 continue;
             }
         };
-        let text = t("notice.unanswered").replace("{to}", &c.to_name).replace("{id}", &short_id(&c.id));
+        let text = unanswered_text(c, sender_reads_rounds(c));
         let rep = send::send(store, send::Request { to: target.clone(), from: NOTICE_FROM.into(), from_name: "Dispatch".into(), text, urgency: store::urgency_stored("normal").to_string(), dispatch_id: Some(c.dispatch_id.clone()), wait: false, allow_resume: false, deadline: None, review: false, quiet: true, channel: None })?;
         store.append_run(&c.id, "notice", "sent", &rep.letter_id)?;
         out.push(json!({ "about": c.id, "to": target.id, "letter_id": rep.letter_id, "route": rep.route }));
     }
     Ok(out)
+}
+
+/// Whether the session that sent `c` can read the latest rounds of the one it went to, by the
+/// rules `dispatch_context` answers by (#52): only then is it told to go and read them. For a
+/// session here that is decided here, without noting a read. A session on another machine is
+/// that machine's to share; what this one knows of it is a team of the two that reads each
+/// other's rounds.
+fn sender_reads_rounds(c: &store::Letter) -> bool {
+    let reader = crate::teams::member_key(None, &c.from);
+    if let Some(host) = c.to_host.as_deref() {
+        return !crate::teams::load().rounds_between(&reader, &crate::teams::member_key(Some(host), &c.to)).is_empty();
+    }
+    let Some(s) = discover::all_local().into_iter().find(|s| s.id.eq_ignore_ascii_case(&c.to)) else { return false };
+    let party = crate::rules::Party::here(c.from_harness.as_deref());
+    crate::share::level_toward(&s, Some(&reader), &party).0 == "rounds"
+}
+
+/// The notice that `c` went unanswered: how the sender can find out what happened depends on
+/// whether it can read the other session's rounds and where that session is.
+fn unanswered_text(c: &store::Letter, readable: bool) -> String {
+    let host = c.to_host_name.as_deref().or(c.to_host.as_deref());
+    let address = match host {
+        Some(h) => format!("{h}/{}", c.to),
+        None => c.to.clone(),
+    };
+    let key = match (readable, host.is_some()) {
+        (true, _) => "notice.unanswered_readable",
+        (false, true) => "notice.unanswered_elsewhere",
+        (false, false) => "notice.unanswered",
+    };
+    let look = match host {
+        Some(h) => t("notice.look_elsewhere").replace("{host}", h),
+        None => t("notice.look_here").to_string(),
+    };
+    t(key).replace("{to}", &c.to_name).replace("{id}", &short_id(&c.id)).replace("{address}", &address).replace("{host}", host.unwrap_or("")).replace("{look}", &look)
 }
 
 /// Tell the sessions that wrote these copies that the user opened their recipient and it still
@@ -1345,6 +1392,44 @@ pub fn status(store: &Store, id: &str) -> Result<Value> {
     Ok(json!({ "dispatch_id": l.dispatch_id, "copies": rows }))
 }
 
+/// `status` as an agent following its own message reads it. The store's own status word goes:
+/// it lags behind `kind` and `stage`, which say where a copy is. Unless `body`, so does the text
+/// it wrote, which it would get again on every look: the first line and its length stand in
+/// (replies keep theirs: they are what it waits for). Its own copies are those from `me` (the
+/// caller), or, with no caller, from whoever wrote the first copy of the dispatch.
+pub fn for_sender(v: &mut Value, me: Option<&str>, body: bool) {
+    if let Some(copies) = v["copies"].as_array_mut() {
+        for c in copies.iter_mut() {
+            if let Some(o) = c.as_object_mut() {
+                o.remove("status");
+            }
+        }
+    }
+    if !body {
+        brief_bodies(v, me);
+    }
+}
+
+fn brief_bodies(v: &mut Value, me: Option<&str>) {
+    let Some(copies) = v["copies"].as_array_mut() else { return };
+    let author = me.map(str::to_lowercase).or_else(|| {
+        copies.iter().min_by(|a, b| a["created"].as_str().cmp(&b["created"].as_str())).and_then(|c| c["from"].as_str()).map(str::to_lowercase)
+    });
+    let Some(author) = author else { return };
+    for c in copies.iter_mut() {
+        if c["from"].as_str().map(str::to_lowercase).as_deref() != Some(author.as_str()) {
+            continue;
+        }
+        let Some(body) = c.get("body").and_then(|b| b.as_str()).map(str::to_string) else { continue };
+        let first = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let title: String = if first.chars().count() > 80 { format!("{}…", first.chars().take(80).collect::<String>()) } else { first.to_string() };
+        let o = c.as_object_mut().expect("a copy is an object");
+        o.remove("body");
+        o.insert("title".into(), json!(title));
+        o.insert("body_chars".into(), json!(body.chars().count()));
+    }
+}
+
 /// `status`, waiting up to `wait_secs` (at most two minutes) for any copy to move on: its kind,
 /// stage or review step. Returns at once when nothing waits (all delivered, replied, failed,
 /// cancelled) or when `wait_secs` is 0. `changed` says whether something moved.
@@ -1683,6 +1768,32 @@ pub fn open_session(session_id: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// Issue #47: following its own long message, an agent got all of it back on every look.
+    #[test]
+    fn status_gives_back_the_first_line_of_your_own_message_and_replies_whole() {
+        let long = format!("Ship 0.1.31\n\n{}", "x".repeat(1300));
+        let mut v = json!({ "copies": [
+            { "from": "AAA", "to": "b", "created": "2026-12-07 10:00", "body": long, "status": "已送达（Codex 已入队）", "kind": "working" },
+            { "from": "aaa", "to": "c", "created": "2026-12-07 10:00", "body": long },
+            { "from": "b", "to": "aaa", "created": "2026-12-07 10:05", "body": "Done, tag v0.1.31" },
+        ] });
+        let mut whole = v.clone();
+        for_sender(&mut whole, Some("aaa"), true);
+        assert_eq!(whole["copies"][0]["body"], long.as_str());
+        // issue #48: the stored status word lagged behind kind and stage
+        assert!(whole["copies"][0].get("status").is_none() && whole["copies"][0]["kind"] == "working");
+        let mut by_caller = v.clone();
+        for_sender(&mut by_caller, Some("aaa"), false);
+        let c = &by_caller["copies"];
+        assert!(c[0].get("body").is_none() && c[1].get("body").is_none());
+        assert_eq!(c[0]["title"], "Ship 0.1.31");
+        assert_eq!(c[0]["body_chars"], long.chars().count());
+        assert_eq!(c[2]["body"], "Done, tag v0.1.31", "a reply comes whole");
+        // no caller (a person at a terminal): the first copy's writer
+        for_sender(&mut v, None, false);
+        assert!(v["copies"][0].get("body").is_none() && v["copies"][2]["body"].is_string());
+    }
+
     use super::*;
     use crate::store::{Letter, Store, CANCELLED, FAILED, UNREAD};
 
@@ -1896,6 +2007,16 @@ mod tests {
         assert!(!notice.wake && notice.status == UNREAD, "{}", notice.status);
         assert!(s.runs(&notice.id).iter().all(|r| r.action == "store"), "nothing handed it over");
         assert!(!notice.body.contains("dispatch_send"), "and it does not suggest writing again");
+        // it shares nothing with the sender: nothing to read, the user looks (#52)
+        assert!(!notice.body.contains("dispatch_context"), "{}", notice.body);
+        let readable = unanswered_text(&delivered, true);
+        assert!(readable.contains("dispatch_context") && readable.contains(&delivered.to), "{readable}");
+        let mut far = delivered.clone();
+        far.to_host = Some("peer-1".into());
+        far.to_host_name = Some("Studio".into());
+        let unread = unanswered_text(&far, false);
+        assert!(unread.contains("Studio") && !unread.contains("dispatch_context"), "{unread}");
+        assert!(unanswered_text(&far, true).contains("Studio/bbbbbbbb-1111-4222-8333-444455556666"), "a session elsewhere is read by <machine>/<id>");
         // once, and never a notice about a notice
         assert!(notify_unanswered_after(&s, 0).unwrap().is_empty());
         assert!(!notice_due(&s, &delivered, 0).unwrap() && !notice_due(&s, &notice, 0).unwrap());

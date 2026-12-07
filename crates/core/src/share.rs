@@ -332,18 +332,25 @@ pub fn context_for(s: &Session, reader: Option<&str>, all: bool) -> Value {
     context_by(s, reader, &party, all)
 }
 
+/// What `s` shares with `reader` (a member key) and the teams through which it does, as
+/// `context_by` decides it, without reading anything or noting a read.
+pub fn level_toward(s: &Session, reader: Option<&str>, party: &crate::rules::Party) -> (&'static str, Vec<String>) {
+    let own = level(&s.id, s.host.as_ref().map(|h| h.id.as_str()));
+    let teams = match reader {
+        Some(r) if own != "none" => crate::teams::load().rounds_between(r, &crate::teams::key_of(s)),
+        _ => vec![],
+    };
+    let lvl = if teams.is_empty() { level_for(s, party) } else { "rounds" };
+    (lvl, teams)
+}
+
 /// `context_for`, for a reader the user's rules can place (`rules::read`): its machine and what
 /// it runs on. A team the two share, and a level the user chose for this one session, come
 /// before the rules.
 pub fn context_by(s: &Session, reader: Option<&str>, party: &crate::rules::Party, all: bool) -> Value {
     let host = s.host.as_ref().map(|h| h.id.as_str());
-    let own = level(&s.id, host);
     let target = crate::teams::key_of(s);
-    let teams = match reader {
-        Some(r) if own != "none" => crate::teams::load().rounds_between(r, &target),
-        _ => vec![],
-    };
-    let lvl = if teams.is_empty() { level_for(s, party) } else { "rounds" };
+    let (lvl, teams) = level_toward(s, reader, party);
     let contact = crate::contacts::for_session(&s.id, host);
     let name = match lvl {
         "none" | "basic" => shared_name(&s.id, lvl, s.name.as_deref(), contact.as_ref().map(|c| c.name.as_str())),

@@ -106,7 +106,10 @@ lists them with their `host`, and you address them as `<machine>/<session>`.
    come up until the user opens Dispatch. A stage saying it waits for the
    recipient to be opened means that session is not open: the machine it lives
    on reminds the user and, when nobody is there, opens it itself. Do not send
-   it again. Replies land in your own inbox: `dispatch_inbox`.
+   it again. `finished` means its turn ended without a reply: the note left in
+   your inbox says whether you can read its latest rounds (`dispatch_context`)
+   or should ask the user to look. Replies land in your own inbox:
+   `dispatch_inbox`.
 6. To answer a message you received, `dispatch_reply` with its id.
 7. Names beat searching. When the user asks you to register or name yourself
    ("you are in charge of X, register with Dispatch"), call `dispatch_register`

@@ -573,11 +573,38 @@ pub fn reason_with(s: &Session, words: &[String], contact: Option<&crate::contac
 /// it counts as its project, beside the one its own app has it under. Candidates are shown
 /// under that name, so it has to be a name they are found by.
 pub fn reason_known(s: &Session, words: &[String], contact: Option<&crate::contacts::Contact>, known: &crate::about::Known, filed: &str, asked: &dyn Fn() -> String) -> Option<&'static str> {
-    const LABELS: [&str; 9] = ["id", "name", "about", "project", "cwd", "title", "asked", "kind", "host"];
-    const ASKED: usize = 5;
     if words.is_empty() {
         return Some("all");
     }
+    word_fields(s, words, contact, known, filed, asked).and_then(|at| at.into_iter().min()).and_then(|i| FIELD_LABELS.get(i).copied())
+}
+
+/// The fields a session is searched in, strongest first, by the names `reason` gives them.
+const FIELD_LABELS: [&str; 9] = ["id", "name", "about", "project", "cwd", "title", "asked", "kind", "host"];
+
+/// For each word of the query, the field of `s` it was found in (`name`, `about`, `asked`, …),
+/// as `reason_known` looks: so an agent can tell a candidate that is called what it asked for
+/// from one where a word turned up somewhere else. Empty when a word is not found.
+pub fn matched_words(query: &str, s: &Session, view: &crate::about::View, filing: &crate::projects::Book) -> Vec<(String, &'static str)> {
+    let words = words(query);
+    let host_id = s.host.as_ref().map(|h| h.id.clone());
+    let book = view.contacts();
+    let contact = book.iter().find(|c| c.session_id.eq_ignore_ascii_case(&s.id) && c.host.as_ref().map(|h| &h.id) == host_id.as_ref());
+    let filed = filing.search_index();
+    let project = filing.project_of(s).and_then(|id| filed.get(&id)).map(String::as_str).unwrap_or("");
+    let asked = || match &s.host {
+        Some(h) => crate::peer::asked_match(&h.id, &s.id).unwrap_or_default(),
+        None if crate::lately::readable(s, now_ms()) => crate::lately::asks(s).join("\n"),
+        None => String::new(),
+    };
+    word_fields(s, &words, contact, &view.of(s), project, &asked)
+        .map(|at| words.iter().cloned().zip(at.into_iter().filter_map(|i| FIELD_LABELS.get(i).copied())).collect())
+        .unwrap_or_default()
+}
+
+/// Where each word is found, as an index into `FIELD_LABELS`; None when one is not found.
+fn word_fields(s: &Session, words: &[String], contact: Option<&crate::contacts::Contact>, known: &crate::about::Known, filed: &str, asked: &dyn Fn() -> String) -> Option<Vec<usize>> {
+    const ASKED: usize = 5;
     let low = |o: Option<&str>| o.map(str::to_lowercase).unwrap_or_default();
     let (role_names, known_about) = known.text();
     let fields = [
@@ -591,7 +618,7 @@ pub fn reason_known(s: &Session, words: &[String], contact: Option<&crate::conta
         low(s.host.as_ref().map(|h| h.name.as_str())),
     ];
     let mut lately: Option<String> = None;
-    let mut best = LABELS.len();
+    let mut out = Vec::with_capacity(words.len());
     for w in words {
         let at = if w.chars().count() >= 4 && s.id.starts_with(w.as_str()) {
             0
@@ -607,9 +634,9 @@ pub fn reason_known(s: &Session, words: &[String], contact: Option<&crate::conta
                 }
             }
         };
-        best = best.min(at);
+        out.push(at);
     }
-    LABELS.get(best).copied()
+    Some(out)
 }
 
 /// The sessions every word of the query is found in, each with why, in the order given.
@@ -838,6 +865,11 @@ mod tests {
         p.project = Some("Trends Lab".into());
         p.cwd = None;
         assert_eq!(reason(&p, &w("trends lab"), None), Some("project"));
+        // issue #46: each word says where it was found, not only the strongest
+        let at = |q: &str| word_fields(&s, &w(q), None, &crate::about::Known::default(), "", &|| "we talked about the codex release".into()).map(|v| v.into_iter().map(|i| FIELD_LABELS[i]).collect::<Vec<_>>());
+        assert_eq!(at("qa opentrends codex"), Some(vec!["name", "cwd", "kind"]));
+        assert_eq!(at("qa release"), Some(vec!["name", "asked"]));
+        assert_eq!(at("qa nowhere"), None);
     }
 
     #[test]

@@ -98,6 +98,9 @@ enum Cmd {
         wait: u64,
         #[arg(long)]
         json: bool,
+        /// With --json, also give the full text of your own message (by default its first line and length; replies always come whole)
+        #[arg(long)]
+        body: bool,
     },
     /// Messages on this machine waiting for their session to be opened (a Claude Code session
     /// that is not running, a Codex thread no window has open), and how the app would open each
@@ -902,10 +905,12 @@ fn run() -> Result<i32> {
                 }
             }
         }
-        Cmd::Status { id, wait, json } => {
+        Cmd::Status { id, wait, json, body } => {
             let v = dispatch_core::ops::status_wait(&st, &id, wait)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(v.clone()))?);
+                let mut out = v.clone();
+                dispatch_core::ops::for_sender(&mut out, dispatch_core::ops::caller().map(|c| c.id).as_deref(), body);
+                println!("{}", serde_json::to_string_pretty(&dispatch_core::store::for_agents(out))?);
             } else {
                 for c in v["copies"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                     println!("{} → {} ({}): {}\n    {}", c["from_name"].as_str().unwrap_or(""), c["to_name"].as_str().unwrap_or(""), model::short_id(c["to"].as_str().unwrap_or("")), c["stage"].as_str().unwrap_or(""), t("cli.file").replace("{p}", c["path"].as_str().unwrap_or("")));
