@@ -541,6 +541,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "party.you" => ("你", "You"),
         "party.cli" => ("未认出的命令行", "Unrecognized command line"),
         "party.mcp" => ("未认出的 MCP 调用方", "Unrecognized MCP caller"),
+        "reply.not_yours" => ("这条消息是发给「{to}」的，不是发给你的，不能替它回复。要回应，用 dispatch_send 另发一条。", "This message was for \"{to}\", not for you, so you cannot reply as it. To answer, send a new message with dispatch_send."),
         "reply.person_only_in_app" => ("这条消息是写给用户的，只能由用户在 Dispatch App 里回；命令行和 MCP 不能以用户的名义回复", "This message was written to the user, who answers it in the Dispatch app; the command line and MCP cannot reply as the user"),
         "cli.from_app" => ("--from app 只有 Dispatch App 自己能用：App 发的消息算用户本人写的、不经审核。去掉 --from 就行：在 Claude Code 会话或 Codex 线程里运行时会自动认出是谁", "--from app is reserved for the Dispatch app: what the app sends counts as the user's own and skips review. Leave out --from: run inside a Claude Code session or a Codex thread, it knows who you are"),
         "cli.from_other" => ("这条命令是在「{me}」里运行的，只能以它自己的名义发消息，--from 不能写成「{from}」。去掉 --from 就行", "This command runs inside \"{me}\", so it sends as that session; --from cannot name \"{from}\". Leave out --from"),

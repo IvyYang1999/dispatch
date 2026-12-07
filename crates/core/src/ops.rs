@@ -1154,7 +1154,20 @@ pub fn reply_as_agent(store: &Store, id: &str, text: &str) -> Result<Value> {
     if orig.to.eq_ignore_ascii_case("app") {
         return Err(anyhow!("{}", t("reply.person_only_in_app")));
     }
-    reply(store, id, text)
+    if !may_reply(caller().map(|c| c.id).as_deref(), &orig) {
+        return Err(anyhow!("{}", t("reply.not_yours").replace("{to}", &orig.to_name)));
+    }
+    reply(store, &orig.id, text)
+}
+
+/// A reply speaks as the one the message was for, skips review and wakes the sender, so a
+/// session Dispatch recognizes answers only the messages written to it. Run where no session
+/// is recognized (a terminal), it is answered as before.
+fn may_reply(caller: Option<&str>, orig: &store::Letter) -> bool {
+    match caller {
+        Some(me) => me.eq_ignore_ascii_case(&orig.to),
+        None => true,
+    }
 }
 
 /// `claude` / `codex` / `grok` / `human` as the label a person reads; None for anything else.
@@ -2021,6 +2034,24 @@ mod tests {
         assert!(notify_unanswered_after(&s, 0).unwrap().is_empty());
         assert!(!notice_due(&s, &delivered, 0).unwrap() && !notice_due(&s, &notice, 0).unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session answers only what was written to it: a reply speaks as the recipient.
+    #[test]
+    fn a_session_replies_only_to_its_own_messages() {
+        let mut l: store::Letter = serde_json::from_value(json!({
+            "id": "11111111-1111-4111-8111-111111111111", "dispatch_id": "22222222-2222-4222-8222-222222222222",
+            "from": "aaaaaaaa-1111-4222-8333-444455556666", "from_name": "A",
+            "to": "BBBBBBBB-1111-4222-8333-444455556666", "to_name": "B",
+            "urgency": "普通", "wake": true, "status": "未读", "created": "2026-12-07 12:00", "body": "hi"
+        }))
+        .unwrap();
+        assert!(may_reply(Some("bbbbbbbb-1111-4222-8333-444455556666"), &l), "its own, whatever the case");
+        assert!(!may_reply(Some("cccccccc-1111-4222-8333-444455556666"), &l), "another session's message");
+        assert!(!may_reply(Some("aaaaaaaa-1111-4222-8333-444455556666"), &l), "not even its sender's");
+        assert!(may_reply(None, &l), "a terminal is answered as before");
+        l.to = "app".into();
+        assert!(!may_reply(Some("bbbbbbbb-1111-4222-8333-444455556666"), &l));
     }
 
     /// The user opened a session that is not running and it still has not taken the message
