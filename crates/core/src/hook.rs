@@ -163,8 +163,8 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
     let mut tail: Option<Option<String>> = None;
     let mut items = String::new();
     let mut n = 0;
-    // one of them counts as the user's own request: the footer says what that means
-    let mut word = false;
+    // the ones that count as the user's own request: the footer names them
+    let mut word_ids: Vec<String> = vec![];
     for l in letters.iter_mut() {
         // handed over when a process of this session started: taken if a turn shows it was
         let at_start = if starting { None } else { handed_at_start(&store.runs(&l.id)) };
@@ -187,16 +187,15 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
             continue;
         }
         n += 1;
-        word |= crate::send::users_word(l);
-        items.push_str(
-            &t("hook.item")
-                .replace("{i}", &n.to_string())
-                .replace("{mark}", &crate::send::mark_line(l))
-                .replace("{from}", &crate::send::sender_text(l))
-                .replace("{created}", &crate::store::iso(&l.created))
-                .replace("{id}", &crate::model::short_id(&l.id))
-                .replace("{body}", l.body.trim()),
-        );
+        let id = crate::model::short_id(&l.id);
+        if crate::send::users_word(l) {
+            word_ids.push(id.clone());
+        }
+        let (open, close) = crate::send::fence(&id);
+        items.push_str(&crate::i18n::fill(
+            t("hook.item"),
+            &[("i", &n.to_string()), ("mark", &crate::send::mark_line(l)), ("from", &crate::send::sender_text(l)), ("created", &crate::store::iso(&l.created)), ("id", &id), ("open", &open), ("body", l.body.trim()), ("close", &close)],
+        ));
         if starting {
             // unread until a turn shows the session took it
             store.append_run(&l.id, "hook", "handed", &start_detail(process))?;
@@ -213,7 +212,8 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
     }
     let mut text = t("hook.header").replace("{n}", &n.to_string());
     text.push_str(&items);
-    text.push_str(&t(if word { "hook.footer_word" } else { "hook.footer" }).replace("{cmd}", &crate::model::self_cmd()));
+    let ids = word_ids.join(", ");
+    text.push_str(&crate::i18n::fill(t(if word_ids.is_empty() { "hook.footer" } else { "hook.footer_word" }), &[("ids", &ids), ("cmd", &crate::model::self_cmd())]));
     Ok(HookOutput { text, to_stderr: event == "Stop", exit_code: if event == "Stop" { 2 } else { 0 } })
 }
 

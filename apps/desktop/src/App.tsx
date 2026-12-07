@@ -2463,6 +2463,31 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
             </div>
             <div className="host">
               <div className="host__who">
+                <span className="host__name">{t('settings.replyLimit')}</span>
+                <span className="host__found host__found--wrap">{t('settings.replyLimitShort')}</span>
+                <More label={t('setup.details')}>
+                  <span className="host__found host__found--wrap">{t('settings.limitSub')}</span>
+                </More>
+              </div>
+              <span className="seg">
+                {[6, 12, 24, 0].map((n) => (
+                  <button key={n} data-active={(st?.reply_limit ?? 12) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('reply_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
+                ))}
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
+                <span className="host__name">{t('settings.wakeLimit')}</span>
+                <span className="host__found host__found--wrap">{t('settings.wakeLimitShort')}</span>
+              </div>
+              <span className="seg">
+                {[6, 12, 30, 0].map((n) => (
+                  <button key={n} data-active={(st?.wake_limit ?? 12) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('wake_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
+                ))}
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
                 <span className="host__name">{t('settings.shareDefault')}</span>
                 <span className="host__found host__found--wrap">{t('settings.shareDefaultShort')}</span>
                 <More label={t('setup.details')}>

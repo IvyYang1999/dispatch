@@ -100,6 +100,26 @@ pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
 
+/// Whether a character breaks a line or hides in text: control characters (line feeds, carriage
+/// returns, NEL), the Unicode line and paragraph separators, and the invisible format characters
+/// (zero widths, direction overrides, the byte-order mark).
+pub fn is_hidden_or_break(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{FEFF}')
+        || ('\u{200B}'..='\u{200F}').contains(&c)
+        || ('\u{202A}'..='\u{202E}').contains(&c)
+        || ('\u{2060}'..='\u{206F}').contains(&c)
+        || ('\u{FFF9}'..='\u{FFFB}').contains(&c)
+}
+
+/// A name or a header value as one line of visible text: a line break, a control or an invisible
+/// format character becomes a space. What a sender calls itself goes into a letter's header and
+/// into the lines that introduce a message to an agent; a line break there could add a header line
+/// of its own (a status, a review mark) or a line that looks like Dispatch's.
+pub fn one_line(s: &str) -> String {
+    s.chars().map(|c| if is_hidden_or_break(c) { ' ' } else { c }).collect::<String>().trim().to_string()
+}
+
 pub fn is_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36

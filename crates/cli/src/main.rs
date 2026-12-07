@@ -330,7 +330,8 @@ fn main() {
 ///   shows it as a claim.
 /// - With neither, the sender is the unrecognized command line.
 fn sender_identity(from: Option<String>) -> Result<(String, String)> {
-    let from = from.map(|f| f.trim().to_string()).filter(|f| !f.is_empty());
+    // one line, and short: it is shown as the sender in the line that introduces the message
+    let from = from.map(|f| dispatch_core::model::one_line(&f).chars().take(60).collect::<String>().trim().to_string()).filter(|f| !f.is_empty());
     if from.as_deref().map(|f| f.eq_ignore_ascii_case("app")).unwrap_or(false) {
         return Err(anyhow!("{}", t("cli.from_app")));
     }

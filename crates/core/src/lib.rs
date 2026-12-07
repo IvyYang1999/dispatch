@@ -28,6 +28,7 @@ pub mod grok;
 pub mod hook;
 pub mod i18n;
 pub mod lately;
+pub mod limits;
 pub mod mcp;
 pub mod model;
 pub mod ops;

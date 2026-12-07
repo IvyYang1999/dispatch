@@ -146,6 +146,9 @@ pub fn set(name: &str, s: &Session, by: &str, description: Option<&str>, provisi
     if name.contains('/') {
         bail!("a name cannot contain '/', which separates a machine from a session");
     }
+    if name.chars().any(crate::model::is_hidden_or_break) {
+        bail!("a name is one line of visible text: no line breaks, tabs or invisible characters");
+    }
     if name.chars().count() > 48 {
         bail!("the name is longer than 48 characters");
     }

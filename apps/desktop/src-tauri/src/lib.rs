@@ -806,6 +806,13 @@ async fn set_users_word(mode: String) -> Result<Value, String> {
     blocking(move || Ok(json!({ "mode": review::set_word_mode(&mode).map_err(err)? }))).await
 }
 
+/// Set how many messages two agents exchange before a reply stops waking (`reply_limit`), or how
+/// many times an hour one sender wakes one session (`wake_limit`); 0 is no limit.
+#[tauri::command]
+async fn set_limit(key: String, n: u64) -> Result<Value, String> {
+    blocking(move || Ok(json!({ "key": key, "n": dispatch_core::limits::set(&key, n).map_err(err)? }))).await
+}
+
 /// Forget every trusted pair: each sender asks again the next time.
 #[tauri::command]
 async fn review_forget() -> Result<Value, String> {
@@ -1022,6 +1029,8 @@ async fn setup_status(app: AppHandle) -> Result<Value, String> {
             "share_default": dispatch_core::share::default_level(),
             "share_grok": dispatch_core::share::grok_rounds(),
             "review_trusted": review::trusted_count(&Store::open()),
+            "reply_limit": dispatch_core::limits::replies(),
+            "wake_limit": dispatch_core::limits::wakes(),
             "onboarded": settings::get("onboarded").and_then(|v| v.as_bool()).unwrap_or(false),
             "version": env!("CARGO_PKG_VERSION"),
         }))
@@ -2099,7 +2108,7 @@ fn notify(app: &AppHandle, e: &watch::Event) {
     let (title, body) = watch::notification(e);
     let _ = app.notification().builder().title(title).body(body).show();
     // what clicking it should open
-    let (watch::Event::Reply { dispatch_id, .. } | watch::Event::Failed { dispatch_id, .. } | watch::Event::Unanswered { dispatch_id, .. }) = e;
+    let (watch::Event::Reply { dispatch_id, .. } | watch::Event::Failed { dispatch_id, .. } | watch::Event::Unanswered { dispatch_id, .. } | watch::Event::Limited { dispatch_id, .. }) = e;
     app.state::<Noticed>().note(dispatch_id);
 }
 
@@ -2169,7 +2178,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_rules, rules_get, rules_set, team_picture, emoji_palette, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
-            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, review_forget,
+            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, set_limit, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_wake_claude, allow_typing, set_share_default, set_share_grok, share_set
         ])
         .setup(|app| {

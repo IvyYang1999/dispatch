@@ -1520,7 +1520,12 @@ pub fn feed(store: &Store, limit: usize) -> Result<Value> {
                 v
             })
             .collect();
-        out.push(json!({ "dispatch_id": did, "from": sender, "from_name": first.from_name, "from_harness": sender_label(first), "from_host_name": first.from_host_name, "created": first.created, "urgency": first.urgency, "text": first.body, "recipients": recipients }));
+        // a copy kept quiet by a limit (`limits`): the app tells the user once
+        let limited = copies.iter().find(|c| !c.wake && store.runs(&c.id).iter().any(|r| r.action == "wake" && r.result == "capped")).map(|c| {
+            let kind = store.runs(&c.id).iter().rev().find(|r| r.action == "wake" && r.result == "capped").map(|r| if r.detail.starts_with("hourly") { "hourly" } else { "exchange" }).unwrap_or("exchange");
+            json!({ "kind": kind, "from": c.from, "from_name": c.from_name, "to": c.to, "to_name": c.to_name })
+        });
+        out.push(json!({ "dispatch_id": did, "from": sender, "from_name": first.from_name, "from_harness": sender_label(first), "from_host_name": first.from_host_name, "created": first.created, "urgency": first.urgency, "text": first.body, "recipients": recipients, "limited": limited }));
     }
     Ok(json!({ "count": out.len(), "dispatches": out }))
 }

@@ -185,6 +185,11 @@ export interface SetupStatus {
    *  read in full and sent (reviewed), also one from a pair they let write unasked (trusted),
    *  or nothing (never). */
   users_word?: 'reviewed' | 'trusted' | 'never'
+  /** Messages between two sessions in one exchange, since the user last spoke in it, before a
+   *  further one stops waking its session; 0: no limit. */
+  reply_limit?: number
+  /** Times one session wakes another in an hour; 0: no limit. */
+  wake_limit?: number
   /** The Dispatch MCP server is registered in ~/.codex/config.toml. */
   codex_mcp?: boolean
   /** The Dispatch plugin is installed in Codex. */
@@ -634,6 +639,7 @@ export const api = {
   reviewSettings: () => invoke<ReviewSettings>('review_settings'),
   setReview: (mode: 'off' | 'new' | 'all') => invoke<ReviewSettings>('set_review', { mode }),
   setUsersWord: (mode: 'reviewed' | 'trusted' | 'never') => invoke<{ mode: string }>('set_users_word', { mode }),
+  setLimit: (key: 'reply_limit' | 'wake_limit', n: number) => invoke<{ key: string; n: number }>('set_limit', { key, n }),
   reviewForget: () => invoke<ReviewSettings>('review_forget'),
   waitList: () => invoke<{ mode: string; claude_mode?: 'type' | 'open'; waiting: WaitItem[] }>('wait_list'),
   waitOpen: (id: string) => invoke<OpenResult>('wait_open', { id }),

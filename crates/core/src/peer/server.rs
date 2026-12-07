@@ -462,6 +462,9 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     if !sign::verify(signer, &letter, &signature) {
         return refuse(peer, &letter, "the letter's signature does not match the sending machine's key; refused");
     }
+    // signed as sent; kept here as one line each, like every name
+    letter.from_name = crate::model::one_line(&letter.from_name);
+    letter.to_name = crate::model::one_line(&letter.to_name);
     if !rate_ok(&peer.id) {
         return refuse(peer, &letter, "too many messages from that machine in the last few minutes; refused");
     }
@@ -514,6 +517,11 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     if quieted.is_some() {
         letter.wake = false;
     }
+    // agents that keep waking each other stop at this machine's limits, as they do here
+    let capped = letter.wake.then(|| crate::limits::capped(store, &letter.from, &letter.to, letter.channel.is_none().then_some(letter.dispatch_id.as_str()))).flatten();
+    if capped.is_some() {
+        letter.wake = false;
+    }
     letter.urgency = store::urgency_stored(&letter.urgency).into();
     if letter.created.is_empty() {
         letter.created = store::now_text();
@@ -528,6 +536,9 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     if let Some(rule) = &quieted {
         let _ = store.append_run(&letter.id, "rule", "quiet", rule);
     }
+    if let Some(c) = &capped {
+        let _ = store.append_run(&letter.id, "wake", "capped", &c.log());
+    }
     if unmarked {
         let _ = store.append_run(&letter.id, "mark", "dropped", "the review mark did not check out against that machine's key");
     }
@@ -538,7 +549,13 @@ fn deliver_in(store: &Store, peer: &PeerInfo, mut letter: Letter, signature: Opt
     }
     let to = send::target_of(&letter);
     match send::deliver(store, &to, &mut letter, true, false) {
-        Ok(rep) => Response::Delivered { status: letter.status.clone(), route: rep.route, detail: rep.detail },
+        Ok(rep) => {
+            let detail = match &capped {
+                Some(c) => format!("{} {}", c.tell(&letter.to_name), rep.detail),
+                None => rep.detail,
+            };
+            Response::Delivered { status: letter.status.clone(), route: rep.route, detail }
+        }
         Err(e) => Response::Error { message: format!("{e:#}") },
     }
 }

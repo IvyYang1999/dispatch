@@ -7,9 +7,11 @@
 //! next step: between tool calls of a running turn, or in a new turn when it is
 //! idle. A session that bypasses permission prompts holds it instead, because
 //! Dispatch does not attest a permission mode (`senderMode`) and Claude Code
-//! delivers to such a session only from one that bypasses too; the app has no
-//! place to approve a held message, so a message only counts as handed over
-//! once the transcript shows it queued.
+//! delivers to such a session only from one that bypasses too, unless the
+//! user's `crossSessionInbound` is `accept` (Settings → "跳过权限确认的会话立即收信",
+//! or `dispatch inbound accept`). The app has no place to approve a held
+//! message, so a message only counts as handed over once the transcript shows
+//! it queued.
 
 use crate::model::{home_dir, is_uuid, now_ms};
 use anyhow::{Context, Result};

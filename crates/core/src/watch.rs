@@ -16,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 pub struct Snapshot {
     kinds: HashMap<String, String>,
     replies: HashSet<String>,
+    /// Exchanges, and sender-recipient pairs for the hourly limit, a limit already stopped.
+    limited: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +28,16 @@ pub enum Event {
     Failed { dispatch_id: String, to: String, text: String, stage: String },
     /// `to` finished its turn on a message the person sent and did not reply.
     Unanswered { dispatch_id: String, to: String, text: String },
+    /// A limit stopped `from` waking `to` (`limits`): `hourly`, or too long an exchange.
+    Limited { dispatch_id: String, from: String, to: String, hourly: bool },
+}
+
+/// What a limit stopped in a feed entry, and the key it is told once by: the exchange, or for
+/// the hourly limit the pair (a new message every time would be news every time).
+fn limited_key(d: &Value) -> Option<(String, bool)> {
+    let l = d.get("limited").filter(|l| l.is_object())?;
+    let hourly = l["kind"] == "hourly";
+    Some((if hourly { format!("{}>{}", s(l, "from").to_lowercase(), s(l, "to").to_lowercase()) } else { s(d, "dispatch_id") }, hourly))
 }
 
 fn s(v: &Value, key: &str) -> String {
@@ -39,6 +51,9 @@ fn is_me(sender_id: &str) -> bool {
 pub fn snapshot(feed: &Value) -> Snapshot {
     let mut snap = Snapshot::default();
     for d in feed["dispatches"].as_array().into_iter().flatten() {
+        if let Some((key, _)) = limited_key(d) {
+            snap.limited.insert(key);
+        }
         for r in d["recipients"].as_array().into_iter().flatten() {
             snap.kinds.insert(s(r, "letter_id"), s(r, "kind"));
             if let Some(id) = r["reply"]["letter_id"].as_str() {
@@ -55,8 +70,14 @@ pub fn events(prev: Option<&Snapshot>, feed: &Value) -> (Snapshot, Vec<Event>) {
     let next = snapshot(feed);
     let Some(prev) = prev else { return (next, vec![]) };
     let mut out = vec![];
+    let mut told: HashSet<String> = HashSet::new();
     for d in feed["dispatches"].as_array().into_iter().flatten() {
         let dispatch_id = s(d, "dispatch_id");
+        if let Some((key, hourly)) = limited_key(d) {
+            if !prev.limited.contains(&key) && told.insert(key) {
+                out.push(Event::Limited { dispatch_id: dispatch_id.clone(), from: s(&d["limited"], "from_name"), to: s(&d["limited"], "to_name"), hourly });
+            }
+        }
         for r in d["recipients"].as_array().into_iter().flatten() {
             let letter_id = s(r, "letter_id");
             if let Some(id) = r["reply"]["letter_id"].as_str() {
@@ -172,6 +193,10 @@ pub fn notification(e: &Event) -> (String, String) {
         }
         Event::Failed { to, text, stage, .. } => (t("notify.failed").replace("{to}", to), format!("{} · {}", stage, clip(text, 100))),
         Event::Unanswered { to, text, .. } => (t("notify.unanswered").replace("{to}", to), clip(text, 120)),
+        Event::Limited { from, to, hourly, .. } => (
+            crate::i18n::fill(t(if *hourly { "notify.limited_hourly" } else { "notify.limited" }), &[("from", from), ("to", to)]),
+            t("notify.limited_body").to_string(),
+        ),
     }
 }
 
