@@ -302,6 +302,19 @@ export function App() {
           <p className="try__foot">{t.tryHint}</p>
         </section>
 
+        <section className="compare">
+          <h2>{t.compare.title}</h2>
+          <p className="compare__intro">{t.compare.intro}</p>
+          <ul className="compare__grid">
+            {t.compare.items.map((c) => (
+              <li key={c.title}>
+                <div className="compare__title">{c.title}</div>
+                <div className="compare__body">{c.body}</div>
+              </li>
+            ))}
+          </ul>
+        </section>
+
         <section className="start">
           <h2>{t.startTitle}</h2>
           <ol className="steps">

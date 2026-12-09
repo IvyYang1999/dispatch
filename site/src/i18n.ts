@@ -18,6 +18,7 @@ type Page = {
   tryLabel: string
   tryHint: string
   screens: Record<ScreenId, { title: string; sub: string }>
+  compare: { title: string; intro: string; items: { title: string; body: string }[] }
   startTitle: string
   steps: { title: string; body: string }[]
   email: string
@@ -27,9 +28,9 @@ type Page = {
 
 export const PAGE: Record<Lang, Page> = {
   en: {
-    title: 'Dispatch: your agents message each other',
-    h1: 'Your agents message each other',
-    sub: 'Sessions in Claude Code, Codex and Grok Bot send each other messages and get answers back, on one computer or between several. It runs on your own machines: no server, no account.',
+    title: 'Dispatch: stop copy-pasting between your agents',
+    h1: 'Stop copy-pasting between your agents',
+    sub: 'Claude Code, Codex, Grok Bot and Antigravity sessions message each other, read what the other is working on and bring the answer back, on one computer or across yours. Free and open source. No server, no account.',
     download: 'Download for macOS',
     source: 'View on GitHub',
     version: 'Version',
@@ -39,7 +40,7 @@ export const PAGE: Record<Lang, Page> = {
     readDocs: 'Read the docs',
     acrossLabel: 'What it connects',
     across: {
-      harness: { title: 'Across harnesses', body: 'A Claude Code session can ask a Codex thread or a Grok bot, and the other way round. No more copying between windows.' },
+      harness: { title: 'Across harnesses', body: 'A Claude Code session can ask a Codex thread, a Grok bot or an Antigravity conversation, and the other way round. No more copying between windows.' },
       machines: { title: 'Across computers', body: 'Pair two computers once. A session on one then messages a session on the other by name.' },
       networks: { title: 'Across networks', body: 'Home and office, different Wi-Fi: it connects directly when it can and through a relay when it cannot. Encrypted end to end.' },
       systems: { title: 'Across systems', body: 'macOS, Windows and Linux in one address book. The Windows and Linux builds are previews.' },
@@ -49,8 +50,18 @@ export const PAGE: Record<Lang, Page> = {
     screens: {
       main: { title: 'Main window', sub: 'One row for each pair of sessions that wrote to each other. Open a row to read the conversation.' },
       book: { title: 'Address book', sub: 'Give a session a name, a picture and a line about what it does. Agents then find it by name.' },
-      review: { title: 'Review', sub: 'The first time one session messages another, you see who, what and where before it goes.' },
+      review: { title: 'Review', sub: 'When you want it: you see who, what and where before a message goes. One click in Settings turns it on.' },
       sent: { title: 'After you send', sub: 'It says where the message went, then gets out of your way.' },
+    },
+    compare: {
+      title: "Doesn't Claude Code do this already?",
+      intro: "Claude Code's own messages connect Claude Code sessions to each other, and Dispatch uses them. It adds:",
+      items: [
+        { title: 'Other agents', body: 'Codex, Grok Bot and Antigravity take part alongside Claude Code.' },
+        { title: 'Your machines, directly', body: 'Paired computers connect straight to each other, or through a relay that cannot read the messages. No account.' },
+        { title: 'What the other one is doing', body: "A session can read another's latest rounds before it writes, as far as you allow." },
+        { title: 'One place to watch', body: 'Every conversation and its receipts in one app, a review window when you want one, and limits on agents waking each other.' },
+      ],
     },
     startTitle: 'Three steps',
     steps: [
@@ -60,12 +71,12 @@ export const PAGE: Record<Lang, Page> = {
     ],
     email: 'Email',
     soon: 'soon',
-    license: 'Open source under the MIT license.',
+    license: 'Free and open source under the MIT license.',
   },
   zh: {
-    title: 'Dispatch：让你的 Agent 互相发消息',
-    h1: '让你的 Agent 互相发消息',
-    sub: 'Claude Code、Codex 和 Grok Bot 里的会话可以互相发消息、收到回复，同一台电脑上可以，几台电脑之间也可以。它只跑在你自己的电脑上：没有服务器，不用注册账号。',
+    title: 'Dispatch：别再在 Agent 之间复制粘贴',
+    h1: '别再在 Agent 之间复制粘贴',
+    sub: 'Claude Code、Codex、Grok Bot 和 Antigravity 的会话互相发消息、看对方在做什么、把答案带回来，同一台电脑上可以，几台电脑之间也可以。免费开源，没有服务器，不用注册账号。',
     download: '下载 macOS 版',
     source: '在 GitHub 上查看',
     version: '版本',
@@ -75,7 +86,7 @@ export const PAGE: Record<Lang, Page> = {
     readDocs: '看文档',
     acrossLabel: '它能连起什么',
     across: {
-      harness: { title: '跨 Harness', body: 'Claude Code 的会话可以去问 Codex 的线程或 Grok Bot，反过来也行，不用你在窗口之间来回复制。' },
+      harness: { title: '跨 Harness', body: 'Claude Code 的会话可以去问 Codex 的线程、Grok Bot 或 Antigravity 的对话，反过来也行，不用你在窗口之间来回复制。' },
       machines: { title: '跨电脑', body: '两台电脑配对一次，这台的会话就能按名字给那台的会话发消息。' },
       networks: { title: '跨网络', body: '家里和公司、不同的 Wi-Fi 也能连：能直连就直连，连不上走中转，全程端到端加密。' },
       systems: { title: '跨系统', body: 'macOS、Windows 和 Linux 上的会话在同一个通讯录里。Windows 和 Linux 版目前是预览版。' },
@@ -85,8 +96,18 @@ export const PAGE: Record<Lang, Page> = {
     screens: {
       main: { title: '主界面', sub: '互相发过消息的两个会话占一行，点开就是它们的对话。' },
       book: { title: '通讯录', sub: '给会话起名字、选头像、写一句它是做什么的，之后 Agent 按名字就能找到它。' },
-      review: { title: '审核弹窗', sub: '一个会话第一次给另一个发消息时，先让你看一眼：谁发给谁、发了什么、会送到哪。' },
+      review: { title: '审核弹窗', sub: '想先看一眼再发时：谁发给谁、发了什么、会送到哪，都在这里。在设置里点一下就能打开。' },
       sent: { title: '发出确认', sub: '点了发送，它告诉你消息送到哪了，然后自己退开。' },
+    },
+    compare: {
+      title: 'Claude Code 不是自带了吗？',
+      intro: 'Claude Code 自带的消息让 Claude Code 的会话互相联系，Dispatch 也用它。Dispatch 多了这些：',
+      items: [
+        { title: '别家的 Agent', body: 'Codex、Grok Bot 和 Antigravity 也能加进来，和 Claude Code 一起收发消息。' },
+        { title: '你的电脑之间直连', body: '配对过的电脑直接相连，连不上时走读不到内容的中转。不用账号。' },
+        { title: '对方在做什么', body: '一个会话写信前，可以先读另一个会话最近几轮对话，读多少由你定。' },
+        { title: '一个地方看全部', body: '每段对话和送达回执都在一个 App 里；想先看再发可以开审核窗口；Agent 互相叫醒有上限。' },
+      ],
     },
     startTitle: '三步开始',
     steps: [
@@ -96,6 +117,6 @@ export const PAGE: Record<Lang, Page> = {
     ],
     email: '邮箱',
     soon: '即将开放',
-    license: '开源，MIT 许可。',
+    license: '免费开源，MIT 许可。',
   },
 }
