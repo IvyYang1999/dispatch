@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod model;
 pub mod ops;
 pub mod peer;
+pub mod preset;
 pub mod projects;
 pub mod proposals;
 pub mod reach;

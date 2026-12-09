@@ -190,6 +190,10 @@ export interface SetupStatus {
   reply_limit?: number
   /** Times one session wakes another in an hour; 0: no limit. */
   wake_limit?: number
+  /** What a message does to a Codex thread in the middle of a turn: goes in, or waits for the turn to end. */
+  busy?: 'queue' | 'steer'
+  /** Which set of switches (review, sharing, busy Codex) this machine is on. */
+  preset?: 'smooth' | 'careful' | 'custom'
   /** The Dispatch MCP server is registered in ~/.codex/config.toml. */
   codex_mcp?: boolean
   /** The Dispatch plugin is installed in Codex. */
@@ -640,6 +644,8 @@ export const api = {
   setReview: (mode: 'off' | 'new' | 'all') => invoke<ReviewSettings>('set_review', { mode }),
   setUsersWord: (mode: 'reviewed' | 'trusted' | 'never') => invoke<{ mode: string }>('set_users_word', { mode }),
   setLimit: (key: 'reply_limit' | 'wake_limit', n: number) => invoke<{ key: string; n: number }>('set_limit', { key, n }),
+  setPreset: (name: 'smooth' | 'careful', grok: boolean) => invoke<string>('set_preset', { name, grok }),
+  setBusy: (mode: 'queue' | 'steer') => invoke<string>('set_busy', { mode }),
   reviewForget: () => invoke<ReviewSettings>('review_forget'),
   waitList: () => invoke<{ mode: string; claude_mode?: 'type' | 'open'; waiting: WaitItem[] }>('wait_list'),
   waitOpen: (id: string) => invoke<OpenResult>('wait_open', { id }),

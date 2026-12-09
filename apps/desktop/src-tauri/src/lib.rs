@@ -992,7 +992,7 @@ async fn setup_status(app: AppHandle) -> Result<Value, String> {
         // `dispatch install` registers the MCP server here; the Codex plugin lands under plugins/
         let codex_mcp = std::fs::read_to_string(codex_home.join("config.toml")).map(|t| t.contains("[mcp_servers.dispatch]")).unwrap_or(false);
         let codex_plugin = std::fs::read_to_string(codex_home.join("config.toml")).map(|t| t.contains("[plugins.\"dispatch@")).unwrap_or(false) || names_dispatch(&codex_home.join("plugins"), 3);
-        Ok(json!({
+        let mut status = json!({
             "hook_installed": hook::installed(),
             "binary": bin.is_file().then(|| bin.to_string_lossy().to_string()),
             "cli_sync_error": sync_error.map(|e| t("app.cli_sync_failed").replace("{e}", &e)),
@@ -1033,7 +1033,11 @@ async fn setup_status(app: AppHandle) -> Result<Value, String> {
             "wake_limit": dispatch_core::limits::wakes(),
             "onboarded": settings::get("onboarded").and_then(|v| v.as_bool()).unwrap_or(false),
             "version": env!("CARGO_PKG_VERSION"),
-        }))
+        });
+        // past what one json! can take: the presets go in afterwards
+        status["busy"] = json!(dispatch_core::send::busy_mode());
+        status["preset"] = json!(dispatch_core::preset::current());
+        Ok(status)
     })
     .await
 }
@@ -1430,11 +1434,29 @@ async fn project_dismiss(app: AppHandle, key: String) -> Result<(), String> {
     r
 }
 
-/// The first-run guide was seen (finished or skipped): it does not come up by itself again.
+/// The first-run guide was seen (finished or skipped): it does not come up by itself again. The
+/// first time, someone who chose no set there starts on the smooth one (`preset::for_new_user`).
 #[tauri::command]
 async fn set_onboarded(done: bool) -> Result<bool, String> {
+    let was = settings::get("onboarded").and_then(|v| v.as_bool()).unwrap_or(false);
+    if done {
+        dispatch_core::preset::for_new_user(was).map_err(|e| e.to_string())?;
+    }
     settings::set("onboarded", json!(done)).map_err(|e| e.to_string())?;
     Ok(done)
+}
+
+/// Apply a set of switches: `smooth` or `careful` (`preset`). `grok`: Grok bots' rounds go along,
+/// as in Welcome; Settings leaves them as they are.
+#[tauri::command]
+async fn set_preset(name: String, grok: bool) -> Result<String, String> {
+    blocking(move || dispatch_core::preset::apply(&name, grok).map(str::to_string).map_err(err)).await
+}
+
+/// `queue` or `steer`: what a message does to a Codex thread in the middle of a turn here.
+#[tauri::command]
+async fn set_busy(mode: String) -> Result<String, String> {
+    blocking(move || dispatch_core::send::set_busy_mode(&mode).map(str::to_string).map_err(err)).await
 }
 
 /// How Grok Bot's own sidebar sections file its bots here: start, follow or off.
@@ -2178,7 +2200,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             sessions, find, feed, threads, dispatch_status, send, reply, open_session, setup_status, install_cli, install_hook, install_plugin, install_antigravity_skill, setup_mark, set_onboarded, set_grok_sections, project_move, project_folder, project_merge, project_order, project_release, project_rename, project_dissolve, project_dismiss, teams_view, team_create, team_rename, team_describe, team_rules, rules_get, rules_set, team_picture, emoji_palette, team_activity, team_delete, team_add, team_remove, team_dismiss, team_resolve, team_post, team_channel, proposal_accept, proposal_decline, update_check, update_install, update_status, set_update_mode, get_lang, set_lang, set_notify, set_theme, retry, cancel,
             peers_overview, peer_scan, peer_set_name, peer_code, peer_pair, peer_remove, peer_set_address, contact_set, contact_remove, me_set, search_sessions, harness_icons, session_page, set_inbound, open_local_network_settings,
-            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, set_limit, review_forget,
+            peer_link, peer_verify, peer_rule, set_peer_internet, set_peer_relay, review_list, review_info, review_decide, review_close, review_open, review_settings, set_review, set_users_word, set_limit, set_preset, set_busy, review_forget,
             wait_list, wait_open, wait_dismiss, background_list, hand_back, hand_back_undo, set_wake, set_wake_claude, allow_typing, set_share_default, set_share_grok, share_set
         ])
         .setup(|app| {

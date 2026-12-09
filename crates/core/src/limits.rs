@@ -17,11 +17,11 @@ use serde_json::json;
 
 pub const REPLIES_KEY: &str = "reply_limit";
 pub const WAKES_KEY: &str = "wake_limit";
-pub const REPLIES_DEFAULT: u64 = 12;
-pub const WAKES_DEFAULT: u64 = 12;
+pub const REPLIES_DEFAULT: u64 = 32;
+pub const WAKES_DEFAULT: u64 = 120;
 /// What Settings offers; 0 is no limit.
-pub const REPLIES_CHOICES: [u64; 4] = [6, 12, 24, 0];
-pub const WAKES_CHOICES: [u64; 4] = [6, 12, 30, 0];
+pub const REPLIES_CHOICES: [u64; 4] = [12, 32, 64, 0];
+pub const WAKES_CHOICES: [u64; 4] = [30, 120, 300, 0];
 
 fn read(key: &str, default: u64) -> u64 {
     crate::settings::get(key).and_then(|v| v.as_u64()).unwrap_or(default)

@@ -3,7 +3,9 @@
 //!
 //! Keys: `lang` (`en` / `zh`), `notify` (system notifications for replies and failed
 //! deliveries; default on), `theme` (`system` / `light` / `dark`; the app's appearance),
-//! `wake` (`auto` / `ask` / `off`: a message waiting for its session to be opened; see `wake`).
+//! `wake` (`auto` / `ask` / `off`: a message waiting for its session to be opened; see `wake`),
+//! `busy` (`queue` / `steer`: a message to a Codex thread in the middle of a turn; see `send`),
+//! `preset` (the last set applied; see `preset`).
 
 use serde_json::{Map, Value};
 use std::path::PathBuf;

@@ -2429,6 +2429,17 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
             </div>
             <div className="host">
               <div className="host__who">
+                <span className="host__name">{t('settings.preset')}</span>
+                <span className="host__found host__found--wrap">{st?.preset === 'custom' ? `${t('settings.presetCustom')} ` : ''}{t('settings.presetShort')}</span>
+              </div>
+              <span className="seg">
+                {(['smooth', 'careful'] as const).map((p) => (
+                  <button key={p} data-active={st?.preset === p || undefined} onClick={() => run('preset', async () => { await api.setPreset(p, false) })}>{t(`preset.${p}` as const)}</button>
+                ))}
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
                 <span className="host__name">{t('settings.review')}</span>
                 <span className="host__found host__found--wrap">{t('settings.reviewShort')}</span>
                 <More label={t('setup.details')}>
@@ -2470,8 +2481,8 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
                 </More>
               </div>
               <span className="seg">
-                {[6, 12, 24, 0].map((n) => (
-                  <button key={n} data-active={(st?.reply_limit ?? 12) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('reply_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
+                {[12, 32, 64, 0].map((n) => (
+                  <button key={n} data-active={(st?.reply_limit ?? 32) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('reply_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
                 ))}
               </span>
             </div>
@@ -2481,8 +2492,8 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
                 <span className="host__found host__found--wrap">{t('settings.wakeLimitShort')}</span>
               </div>
               <span className="seg">
-                {[6, 12, 30, 0].map((n) => (
-                  <button key={n} data-active={(st?.wake_limit ?? 12) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('wake_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
+                {[30, 120, 300, 0].map((n) => (
+                  <button key={n} data-active={(st?.wake_limit ?? 120) === n || undefined} onClick={() => run('limit', async () => { await api.setLimit('wake_limit', n) })}>{n ? String(n) : t('settings.limitNone')}</button>
                 ))}
               </span>
             </div>
@@ -2511,6 +2522,16 @@ function Settings({ tab0, onWelcome }: { tab0?: SettingsTab; onWelcome: () => vo
               <span className="seg">
                 <button data-active={st?.share_grok || undefined} onClick={() => run('share-grok', async () => { await api.setShareGrok(true) })}>{t('settings.notifyOn')}</button>
                 <button data-active={!st?.share_grok || undefined} onClick={() => run('share-grok', async () => { await api.setShareGrok(false) })}>{t('settings.notifyOff')}</button>
+              </span>
+            </div>
+            <div className="host">
+              <div className="host__who">
+                <span className="host__name">{t('settings.busy')}</span>
+                <span className="host__found host__found--wrap">{t('settings.busyShort')}</span>
+              </div>
+              <span className="seg">
+                <button data-active={st?.busy === 'steer' || undefined} onClick={() => run('busy', async () => { await api.setBusy('steer') })}>{t('settings.busySteer')}</button>
+                <button data-active={(st?.busy ?? 'queue') === 'queue' || undefined} onClick={() => run('busy', async () => { await api.setBusy('queue') })}>{t('settings.busyQueue')}</button>
               </span>
             </div>
             <div className="host">
@@ -4017,8 +4038,8 @@ function SessionTeams({ s, teams, onChanged, onOpenTeam }: { s: Session; teams: 
 
 // ---- Welcome: the first-run guide ----
 
-type WelcomeStep = 'hello' | 'cli' | 'agents' | 'try' | 'more'
-const WELCOME_STEPS: WelcomeStep[] = ['hello', 'cli', 'agents', 'try', 'more']
+type WelcomeStep = 'hello' | 'cli' | 'agents' | 'how' | 'try' | 'more'
+const WELCOME_STEPS: WelcomeStep[] = ['hello', 'cli', 'agents', 'how', 'try', 'more']
 
 /** One agent in the guide: whether it is on this computer, what is left, and the one button that does it. */
 function WelcomeAgent({ harness, name, state, done, children }: { harness: string; name: string; state: string; done: boolean | null; children?: React.ReactNode }) {
@@ -4044,6 +4065,7 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
   const [msg, setMsg] = useState<string | null>(null)
   const [first, setFirst] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
+  const [picked, setPicked] = useState<'smooth' | 'careful' | null>(null)
   const load = useCallback(() => api.setupStatus().then(setSt).catch(() => {}), [])
   useEffect(() => {
     load()
@@ -4081,6 +4103,8 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
   const claudeDone = !!st?.hook_installed && !!st?.claude_plugin
   const codexDone = !!st?.codex_mcp
   const grokDone = !!st?.grok_signed_in
+  // someone new who picks no set starts on the smooth one when they leave the guide
+  const shownPreset = st?.onboarded ? st.preset : picked ?? 'smooth'
   const tryText = t('welcome.tryText')
   const copy = async () => {
     try {
@@ -4146,7 +4170,7 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
               <div className="wagent__main">
                 <span className="wagent__name">
                   {t('settings.inbound')}
-                  <span className="step__optional">{t('setup.optional')}</span>
+                  <span className="step__optional">{t('setup.recommended')}</span>
                 </span>
                 <span className="wagent__state">{st?.inbound && st.inbound !== 'accept' ? `${t('settings.inboundOther', { v: st.inbound })} ` : ''}{t('welcome.agents.inbound')}</span>
                 <More label={t('setup.details')}>
@@ -4178,6 +4202,23 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
               </WelcomeAgent>
             )}
             <p className="welcome__note">{t('welcome.agents.restart')}</p>
+          </div>
+        )}
+
+        {step === 'how' && (
+          <div className="welcome__body">
+            <h1 className="welcome__title">{t('welcome.how.title')}</h1>
+            <p className="welcome__lead">{t('welcome.how.lead')}</p>
+            {(['smooth', 'careful'] as const).map((p) => (
+              <button key={p} className="wpreset" data-active={shownPreset === p || undefined} disabled={busy !== null || !st} onClick={() => run('preset', async () => { await api.setPreset(p, true); setPicked(p) })}>
+                <span className="wpreset__name">
+                  {t(`preset.${p}` as const)}
+                  {p === 'smooth' && <span className="step__optional">{t('setup.recommended')}</span>}
+                </span>
+                <span className="wpreset__sub">{t(`welcome.how.${p}Sub` as const)}</span>
+              </button>
+            ))}
+            <p className="welcome__note">{t('welcome.how.both')}</p>
           </div>
         )}
 

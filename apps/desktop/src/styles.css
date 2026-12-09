@@ -722,6 +722,12 @@ button.setup__head:hover { background: var(--row-hover); }
 .wagent__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .wagent__name { font-weight: 600; color: var(--text-strong); }
 .wagent__state { font-size: 12px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+/* a set of switches to pick in Welcome: one card each, the picked one ringed */
+.wpreset { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 12px 14px; border: 0; border-radius: 10px; background: none; box-shadow: inset 0 0 0 1px var(--line); text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.wpreset:hover:not(:disabled) { background: var(--tag); }
+.wpreset[data-active] { box-shadow: inset 0 0 0 2px var(--accent); }
+.wpreset__name { font-weight: 600; color: var(--text-strong); }
+.wpreset__sub { font-size: 12px; line-height: 1.5; color: var(--text); }
 .wagent__check { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; background: var(--replied); color: #fff; font-size: 13px; font-weight: 700; }
 
 /* ---- Teams: sessions the user put together; they message each other without the review window ---- */

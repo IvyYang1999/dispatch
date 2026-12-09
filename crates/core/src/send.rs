@@ -424,11 +424,14 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
         return fail(store, letter, "codex", "codex not installed", t("send.failed_codex_nocli").into(), report);
     }
     let loaded = st.daemon && st.loaded.contains(&to.id);
-    // an urgent message goes into the turn the thread is running, rather than after it
-    let before = if store::urgency_stored(&letter.urgency) == store::URGENCY_URGENT {
+    // an urgent message goes into the turn the thread is running, rather than after it; so does
+    // every message when the user chose so (`busy`), and then only an urgent one is told why not
+    let urgent = store::urgency_stored(&letter.urgency) == store::URGENCY_URGENT;
+    let before = if urgent || busy_mode() == BUSY_STEER {
         match steer_codex(store, to, letter, loaded)? {
             Steered::In => return Ok(report("inbox", t("send.codex_steered").into())),
-            Steered::Queue(why) => why,
+            Steered::Queue(why) if urgent => why,
+            Steered::Queue(_) => String::new(),
         }
     } else {
         String::new()
@@ -466,7 +469,31 @@ fn deliver_codex(store: &Store, to: &Session, letter: &mut Letter, allow_resume:
     }
 }
 
-/// What came of trying to put an urgent message into a Codex thread's running turn.
+pub const BUSY_QUEUE: &str = "queue";
+pub const BUSY_STEER: &str = "steer";
+
+/// The `busy` setting of the machine a message arrives on: what a message does to a Codex thread
+/// in the middle of a turn. `queue` (unless set): it waits for the turn to end, and only an
+/// urgent one goes into the turn. `steer`: every message goes into the turn, as an urgent one
+/// does. Either way only a thread this machine's shared Codex daemon runs can take one mid-turn.
+pub fn busy_mode() -> &'static str {
+    match crate::settings::get("busy").and_then(|v| v.as_str().map(str::to_string)).as_deref() {
+        Some("steer") => BUSY_STEER,
+        _ => BUSY_QUEUE,
+    }
+}
+
+pub fn set_busy_mode(m: &str) -> Result<&'static str> {
+    let m = match m {
+        "queue" => BUSY_QUEUE,
+        "steer" => BUSY_STEER,
+        other => return Err(anyhow!("a busy Codex thread gets a message by queue or steer, not \"{other}\"")),
+    };
+    crate::settings::set("busy", serde_json::json!(m))?;
+    Ok(m)
+}
+
+/// What came of trying to put a message into a Codex thread's running turn.
 enum Steered {
     In,
     /// Queue it as any other; the text goes before what the queue says (empty when there is
@@ -474,7 +501,7 @@ enum Steered {
     Queue(String),
 }
 
-/// An urgent message to a Codex thread goes into the turn it is running (`turn/steer`), when
+/// An urgent message to a Codex thread (any message, when `busy` is steer) goes into the turn it is running (`turn/steer`), when
 /// this machine's shared daemon runs the thread and a turn is under way. Anything else is
 /// queued, and the sender is told why when it matters: the thread is run elsewhere (Codex
 /// desktop by itself), or Codex said no. Asked with no answer, the thread's record decides:
