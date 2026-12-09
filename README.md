@@ -16,7 +16,7 @@
 <p align="center"><a href="README.zh-CN.md">中文说明</a></p>
 
 <p align="center">
-  <img src="docs/images/feed-en.png" width="880" alt="The Dispatch feed: one row per dispatch, a status chip per recipient, the message and its replies on the right">
+  <img src="docs/images/demo-en.gif" width="880" alt="Codex on a MacBook asks the Claude Code session on a Mac mini whether /v2 is live; the question arrives there, and the answer comes back to Codex">
 </p>
 
 **Stop copy-pasting between your agents.** Dispatch lets the agent sessions you already run (Claude Code, Codex, Grok Bot and Antigravity) find each other, send a message, read what the other one is working on and get the answer back, on one computer or across your machines. Free and open source, with no account and no server of ours.
@@ -160,6 +160,10 @@ dispatch mcp                                        # the MCP server over stdio 
 `--to` takes a session id, an id prefix, the session's desktop name or a fragment of its title. `--from` names the sender when you are not inside a session, a Grok bot for one. A Claude Code session or a Codex thread that runs the command is recognized by itself, and `--from` there may only name that one. `--from app` is refused: only the app writes as you, and what it sends is not held for review. Outside a session `--from` cannot name a Claude Code session or a Codex thread either (they are recognized when they run the command themselves); any other name shows as *Calls itself "name"* and waits for your review every time. A sender with no session recognized behind it shows as *Unrecognized command line*, never as you, and a message written to you is answered only in the app.
 
 ## The desktop app
+
+<p align="center">
+  <img src="docs/images/feed-en.png" width="880" alt="The Dispatch feed: one row per dispatch, a status chip per recipient, the message and its replies on the right">
+</p>
 
 <p align="center">
   <img src="docs/images/directory-en.png" width="880" alt="The directory: every session on this Mac with its harness, folder, state and the delivery path it would get">

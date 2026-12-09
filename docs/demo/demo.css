@@ -1,0 +1,452 @@
+/* Dispatch's own look (apps/desktop/src/styles.css, site/src/site.css): one
+   warm-neutral family, color only on the accent and on status. */
+.dd .ss-stage {
+  --ss-canvas: #f6f6f4;
+  --ss-surface: #ffffff;
+  --ss-chrome: #ffffff;
+  --ss-line: #e8e8e5;
+  --ss-line-faint: #f0f0ee;
+  --ss-text: #6b6b67;
+  --ss-text-strong: #1c1c1b;
+  --ss-text-faint: #a3a39e;
+  --ss-icon: #7b7b77;
+  --ss-icon-faint: #c9c9c5;
+  --ss-accent: #2f6bf0;
+  --ss-accent-soft: #e8efff;
+  --ss-accent-text: #2f6bf0;
+  --ss-success: #2fb168;
+  --ss-success-soft: #e6f6ec;
+  --ss-success-text: #1f8a4c;
+  --ss-font: -apple-system, system-ui, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  --ss-control: 40px;
+  --ss-radius-md: 10px;
+  /* The site's window shadow */
+  --ss-shadow-hero: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 30px 60px -12px rgba(50, 50, 93, 0.22), 0 18px 36px -18px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+  background: #efefec;
+  font-family: var(--ss-font);
+}
+
+/* Two sessions, two computers, side by side at one height as in the gold's
+   row of windows. The MacBook's Codex window is the hero, inset one gutter
+   top and left and run off the bottom; the Mac mini's Claude Code window
+   stands in front of its right edge and runs off the right and the bottom.
+   The 32px they share is the hero's right margin, so none of its words (nor
+   its machine name, in the bar) are under the other window. */
+.dd-win {
+  position: absolute;
+  box-shadow: var(--ss-shadow-hero);
+}
+
+.dd-win--web {
+  left: 32px;
+  top: 32px;
+  width: 480px;
+  height: 520px;
+}
+
+.dd-win--api {
+  z-index: 1;
+  left: 480px;
+  top: 32px;
+  width: 440px;
+  height: 520px;
+}
+
+.dd-win--web .ss-window__bar {
+  padding-right: 44px;
+}
+
+/* The bar: the session's name, its harness as a plain tag, its machine at
+   the right */
+.dd .ss-window__title {
+  flex: none;
+}
+
+.dd-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-right: auto;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #f1f1ef;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ss-text);
+  white-space: nowrap;
+}
+
+.dd-machine {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ss-text);
+  white-space: nowrap;
+}
+
+.dd-machine svg {
+  flex: none;
+  color: var(--ss-icon);
+}
+
+/* The body: the transcript pinned to its foot over the composer. The
+   composers in both windows end on one line, 28px above the stage's edge,
+   and the windows run on past it. */
+.dd-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  padding: 0 20px 80px;
+  background: var(--ss-surface);
+  font-size: 13px;
+}
+
+.dd-win--web .dd-body {
+  padding-right: 52px;
+}
+
+/* Run off the right by 40px: its bar and its body keep a gutter's
+   room (32px) from the stage's edge */
+.dd-win--api .ss-window__bar {
+  padding-right: 72px;
+}
+
+.dd-win--api .dd-body {
+  padding-right: 72px;
+}
+
+/* Older work scrolls up under the bar, fading out as it goes; the side
+   padding keeps the ticks' edges inside the clip */
+.dd-thread {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px 16px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, transparent, #000 36px);
+}
+
+/* Spacing lives inside each item, so a closed row takes no room at all */
+.dd-thread > :not(.ss-collapse) {
+  margin-top: 14px;
+}
+
+.dd-item {
+  padding-top: 14px;
+}
+
+.dd-lines {
+  display: grid;
+  gap: 8px;
+}
+
+.dd-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dd-step .ss-check {
+  --ss-success: #c9c9c5;
+}
+
+/* What the person typed: their own bubble, on the right */
+.dd-me {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dd-ask,
+.dd-past {
+  max-width: 78%;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: #f1f1ef;
+  color: var(--ss-text-strong);
+  font-size: 13px;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+
+/* An earlier message in the session: filler, a line in a bubble */
+.dd-past {
+  display: flex;
+  align-items: center;
+  height: 35px;
+  padding: 0 14px;
+}
+
+/* Bubbles ride the transcript as it scrolls: on a layer of their own, so
+   their words glide with the box instead of stepping whole pixels */
+.dd-msg,
+.dd-ask {
+  will-change: transform;
+}
+
+/* A Dispatch message, the one thing that travels between the computers. As
+   in the app: one a session sent sits on the right in the accent tint with
+   its tail at the bottom right; one it got sits on the left, white with a
+   hairline, its tail at the bottom left. The two are the same size, so the
+   copy in the air turns from one into the other. */
+.dd-msg {
+  width: fit-content;
+  font-size: 13px;
+  max-width: 100%;
+  padding: 8px 12px;
+  color: var(--ss-text-strong);
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.dd-msg--sent {
+  border-radius: 14px 14px 4px 14px;
+  background: #e8efff;
+}
+
+.dd-msg--got {
+  border-radius: 14px 14px 14px 4px;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px var(--ss-line);
+}
+
+.dd-item--sent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+/* The copy in the air: it buds off the sent bubble looking like it, lifted,
+   and over the last of its flight lowers into the received look */
+.dd-fly .dd-msg--got {
+  border-radius: 14px 14px 4px 14px;
+  background: #e8efff;
+  box-shadow: inset 0 0 0 1px rgba(232, 232, 229, 0), 0 8px 20px -8px rgba(47, 107, 240, 0.35);
+}
+
+.dd-fly[data-go] .dd-msg--got {
+  border-radius: 14px 14px 14px 4px;
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(232, 232, 229, 1), 0 8px 20px -8px rgba(28, 28, 27, 0.16);
+  transition: background-color 0.3s ease 0.45s, box-shadow 0.3s ease 0.45s, border-radius 0.3s ease 0.45s;
+}
+
+/* The reset: what this loop added fades where it is before the rows fold */
+.dd-thread[data-clearing] .dd-new {
+  opacity: 0;
+  transition: opacity 0.24s ease;
+}
+
+/* The landing bubble waits unseen while its copy is in the air */
+/* A landed bubble fades in under its flyer, which then fades off it */
+.dd-msg[data-slot][data-landed] {
+  animation: dd-land 0.14s ease-out both;
+}
+
+@keyframes dd-land {
+  from { opacity: 0; }
+}
+
+/* On the lift: the flyer's own box carries an inline transform transition */
+.dd-fly--done .ss-fly__lift {
+  opacity: 0;
+  transition: opacity 0.16s ease 0.16s;
+}
+
+.dd-msg[data-slot]:not([data-landed]) {
+  visibility: hidden;
+}
+
+.dd-party {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.dd-party__icon {
+  flex: none;
+  color: var(--ss-icon);
+}
+
+.dd-party__who {
+  font-weight: 600;
+  color: var(--ss-text-strong);
+}
+
+.dd-party__machine {
+  color: var(--ss-text-faint);
+}
+
+/* The status pill arrives on delivery, at the end of the line */
+.dd-status {
+  display: inline-flex;
+  will-change: transform;
+  margin-left: 4px;
+  opacity: 0;
+  scale: 0.9;
+  transition: opacity 0.25s ease, scale 0.35s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.dd-status[data-on] {
+  opacity: 1;
+  scale: 1;
+}
+
+.dd-diff {
+  display: grid;
+  padding: 6px 0;
+  border-radius: 8px;
+  background: #f8f8f6;
+  box-shadow: inset 0 0 0 1px var(--ss-line-faint);
+}
+
+.dd-diff__line {
+  display: flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 12px;
+}
+
+/* Filler: a faint tint says "diff" without pulling the eye */
+.dd-diff__line[data-kind='add'] {
+  background: rgba(47, 177, 104, 0.05);
+}
+
+.dd-diff__line[data-kind='del'] {
+  background: rgba(229, 72, 77, 0.04);
+}
+
+.dd-diff__line[data-kind='add'] .dd-diff__bar {
+  background: rgba(31, 138, 76, 0.14) !important;
+}
+
+.dd-diff__line[data-kind='del'] .dd-diff__bar {
+  background: rgba(229, 72, 77, 0.13) !important;
+}
+
+.dd-working {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ss-text);
+}
+
+/* The composer: Dispatch's quiet field */
+.dd-composer .ss-field__box {
+  box-shadow: inset 0 0 0 1px var(--ss-line), 0 0 0 0 transparent;
+}
+
+.dd-composer[data-focused] .ss-field__box {
+  box-shadow: inset 0 0 0 1px var(--ss-accent), 0 0 0 3px var(--ss-accent-soft);
+}
+
+/* Narrow: the two sessions stack at one width, a small gap between them,
+   both running off the right edge, the Mac mini's off the bottom too. Each
+   machine name moves up beside its session, clear of the cut. */
+.dd .ss-stage[data-layout='compact'] .dd-win--web {
+  left: 16px;
+  top: 16px;
+  width: 420px;
+  height: 340px;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-win--api {
+  left: 16px;
+  top: 372px;
+  width: 420px;
+  height: 300px;
+}
+
+/* Stacked, a lighter shadow: the full one lies across the gap as a band */
+.dd .ss-stage[data-layout='compact'] .dd-win {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 12px 28px -12px rgba(50, 50, 93, 0.2), 0 6px 14px -10px rgba(0, 0, 0, 0.16);
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-win .ss-window__bar {
+  padding-right: 20px;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-tag {
+  margin-right: 12px;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-machine {
+  margin-right: auto;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-body {
+  padding: 0 94px 16px 16px;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-win--api .dd-body {
+  padding: 0 94px 44px 16px;
+}
+
+.dd .ss-stage[data-layout='compact'] .dd-win--api .dd-composer {
+  display: none;
+}
+
+/* The composer's send button */
+.dd-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: -3px;
+  border-radius: 999px;
+  background: #e8e8e5;
+  color: #ffffff;
+  transition: background-color 0.2s ease;
+}
+
+.dd-send[data-on] {
+  background: var(--ss-accent);
+}
+
+/* Chinese: full-width punctuation from PingFang (the system face draws ？
+   half-width), and the badge's words centered on the ideographs' own box
+   rather than on a Latin cap height */
+@font-face {
+  font-family: 'DD CJK Punctuation';
+  src: local('PingFang SC'), local('PingFangSC-Regular');
+  unicode-range: U+3001-3002, U+FF01-FF1F;
+}
+
+.dd--zh .ss-stage {
+  --ss-font: 'DD CJK Punctuation', -apple-system, system-ui, 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+}
+
+.dd--zh .ss-badge__label {
+  text-box: none;
+  line-height: 1;
+}
+
+/* The arrow in a box of its own, even inside even, so it never lands on a
+   half pixel while its row glides */
+.dd-party__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 20px;
+}
+
+/* Stacked, the copy comes down from the window above and would pass over
+   the label of the row it lands in: the label shows as it lands */
+.dd .ss-stage[data-layout='compact'] [data-target='in-row'] .dd-party {
+  opacity: 0;
+}
+
+.dd .ss-stage[data-layout='compact'] [data-target='in-row']:has(> [data-landed]) .dd-party {
+  opacity: 1;
+  transition: opacity 0.2s ease;
+}

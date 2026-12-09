@@ -16,7 +16,7 @@
 <p align="center"><a href="README.md">English</a></p>
 
 <p align="center">
-  <img src="docs/images/feed.png" width="880" alt="派发页：一行一次派发，每个收件人一个状态标签，右侧是消息和回复">
+  <img src="docs/images/demo-zh.gif" width="880" alt="MacBook 上的 Codex 问 Mac mini 上的 Claude Code 会话 /v2 上线了没有；问题送到那边，回答传回 Codex">
 </p>
 
 **别再在 Agent 之间复制粘贴。** 你已经在用的 Agent 会话（Claude Code、Codex、Grok Bot 和 Antigravity）可以互相找到、发消息、看对方在做什么、拿到回复，同一台电脑上可以，你的几台电脑之间也可以。免费开源，不用注册账号，没有我们的服务器。
@@ -153,6 +153,10 @@ dispatch mcp                                        # stdio 上的 MCP 服务（
 `--to` 接会话 id、id 前缀、桌面端里的会话名，或标题里的一段。不在会话里发时用 `--from` 署名，比如 Grok Bot。Claude Code 会话或 Codex 线程里运行的命令会自动认出是谁，这时 `--from` 只能写它自己。不接受 `--from app`：只有 App 能以你的名义发消息，而 App 发的消息不经审核。不在会话里时，`--from` 也不能写成某个 Claude Code 会话或 Codex 线程（它们自己运行命令时会被认出来）；写别的名字，显示成「自称「名字」」，每条都要你审核。认不出是哪个会话的发送方显示成「未认出的命令行」，不会显示成你；写给你的消息只能在 App 里回。
 
 ## 桌面 App
+
+<p align="center">
+  <img src="docs/images/feed.png" width="880" alt="派发页：一行一次派发，每个收件人一个状态标签，右侧是消息和回复">
+</p>
 
 <p align="center">
   <img src="docs/images/directory.png" width="880" alt="名录：这台 Mac 上的每个会话，哪家 Agent、哪个目录、空闲还是工作中、此刻消息会怎么送到">
