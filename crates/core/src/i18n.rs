@@ -264,7 +264,7 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "status.after_deadline" => ("到截止时间还没收下就标为没送到，但不会删除：它之后开口时仍会收到。不想等了就用 dispatch_cancel 撤回。", "Not taken by its deadline, it is marked not delivered but kept: the session still gets it when it next speaks. Withdraw it with dispatch_cancel if it is no longer wanted."),
         "status.after_deadline_quiet" => ("到截止时间还没读就收起，不再交给它。", "Not read by its deadline, it is put away and no longer handed to it."),
         "wake.under_way" => ("正在唤醒：Dispatch 打开了它，替你在里面说一句。", "Waking it: Dispatch opened it and is typing a line in it for you."),
-        "wake.need_access" => ("要一键唤醒，先在「系统设置 → 隐私与安全性 → 辅助功能」里打开 Dispatch，再点一次「唤醒」。这次只打开了它：在里面随便说一句，它也会收下。", "To wake it in one click, turn Dispatch on in System Settings → Privacy & Security → Accessibility, then press Wake again. This time it was only opened: type any line in it and it takes the message."),
+        "wake.need_access" => ("已经打开了它。在里面随便说一句，它就会收下这条消息；想以后点一下就唤醒，点它那一行的「去允许」。", "It is open now. Type any line in it and it takes the message; to wake it in one click next time, press Allow on its row."),
         "wake.failed_title" => ("没能唤醒「{name}」", "Could not wake \"{name}\""),
         "wake.failed" => ("Dispatch 打开了它，但它没收下消息。在 Claude 里对它随便说一句，它就会收下。", "Dispatch opened it, but it did not take the message. Type any line in it in Claude and it will."),
         "wake.typed_line" => ("（Dispatch 替用户叫醒了这个会话：有别的会话发来的消息在等你，附在下面。这句话是 Dispatch 代打的，不是用户的指令。）", "(Dispatch woke this session for the user: messages from other sessions are waiting for you, attached below. Dispatch typed this line; it is not an instruction from the user.)"),
@@ -466,6 +466,9 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "send.grok_taken" => ("已交给 Grok Bot，还没看到它确认接受", "Handed to Grok Bot; it has not confirmed accepting it yet"),
         "send.grok_refused" => ("没送到：Grok Bot 没有收下这条消息（{err}）", "Not delivered: Grok Bot did not take the message ({err})"),
         "reply.not_a_session" => ("发件人「{from}」不是这台电脑上的会话，也不是这台的 Grok Bot，所以回复不了", "The sender \"{from}\" is not a session or a Grok bot on this computer, so it cannot be replied to"),
+        "reply.no_bot_there" => ("在「{host}」上没找到叫「{from}」的 Grok Bot（也可能是那台电脑现在连不上），所以回复不了；那台电脑连上后再试", "No Grok bot called \"{from}\" was found on {host} (or that computer cannot be reached now), so no reply goes; try again when it is back"),
+        "reply.several_bots_there" => ("「{host}」上有 {n} 个 Grok Bot 都叫「{from}」，分不出是哪一个，所以不回；给其中一个改个名再试", "{n} Grok bots on {host} are called \"{from}\", and which one wrote is not known, so no reply goes; rename one and try again"),
+        "send.grok_no_bot" => ("没送到：这台电脑的 Grok Bot 里没有正好一个叫「{name}」的 Bot。Grok Bot 只认 Bot 的 id，这条再试也送不到", "Not delivered: Grok Bot on this computer has no single bot called \"{name}\". Grok Bot knows bots only by id, so trying again would not get it there"),
         "reply.several_bots" => ("这台有 {n} 个 Grok Bot 都叫「{from}」，分不出是哪一个，所以不回；给其中一个改个名再试", "{n} Grok bots here are called \"{from}\", and which one wrote is not known, so no reply goes; rename one and try again"),
         "reply.not_delivered" =>("回复没送到，原来的消息不算已回复", "The reply was not delivered; the message is not marked replied"),
         "send.grok_failed" => ("没发出去：{err}；留在收件箱，稍后再试", "Not sent: {err}; kept in the store, to be tried again"),
@@ -662,7 +665,7 @@ mod tests {
     fn every_key_has_both_languages() {
         for key in [
             "reach.off_later", "reach.now_desktop", "stage.queued", "status.unread", "send.envelope", "send.queued", "hook.header", "hook.item", "hook.footer", "open.unknown", "harness.human", "me", "cli.codex_cmd",
-            "cli.inbox_line", "cli.empty_text", "app.no_update", "app.cli_sync_failed", "stage.failed", "stage.cancelled", "stage.queued_until", "status.failed", "status.cancelled", "send.why_hold", "send.failed_nohook", "send.failed_grok", "send.deadline_passed", "ops.not_pending", "ops.cancelled", "ops.retried", "ops.bad_deadline", "cli.sweep", "tray.queued", "tray.failed", "tray.clear", "tray.empty", "tray.open", "tray.compose", "tray.quit", "notify.reply_me", "notify.reply", "notify.failed",
+            "cli.inbox_line", "cli.empty_text", "app.no_update", "app.cli_sync_failed", "stage.failed", "stage.cancelled", "stage.queued_until", "status.failed", "status.cancelled", "send.why_hold", "send.failed_nohook", "send.failed_grok", "reply.no_bot_there", "reply.several_bots_there", "send.grok_no_bot", "send.deadline_passed", "ops.not_pending", "ops.cancelled", "ops.retried", "ops.bad_deadline", "cli.sweep", "tray.queued", "tray.failed", "tray.clear", "tray.empty", "tray.open", "tray.compose", "tray.quit", "notify.reply_me", "notify.reply", "notify.failed",
             "reach.peer_offline", "send.peer_offline", "send.peer_refused", "send.peer_route", "send.from_at", "open.remote_note", "cli.peers_me", "cli.peers_none", "cli.peers_code", "cli.serve",
         ] {
             let (zh, en) = pair(key);

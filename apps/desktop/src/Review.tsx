@@ -188,14 +188,14 @@ export function Review() {
     }
   }
 
-  // the result card: the next held message after a moment, else close after a few seconds
+  // the result card: the next held message after a moment, else close after a few seconds.
+  // Closing the card is not putting messages away: one held while it was up comes next.
   const closeResult = useCallback(() => {
     showing.current = false
     setResult(null)
     setInfo(null)
     setDone(null)
     current.current = null
-    api.reviewClose().catch(() => {})
     load()
   }, [load])
   useEffect(() => {

@@ -4069,6 +4069,9 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
   const load = useCallback(() => api.setupStatus().then(setSt).catch(() => {}), [])
   useEffect(() => {
     load()
+    // back from System Settings (the Accessibility switch): see what changed
+    window.addEventListener('focus', load)
+    return () => window.removeEventListener('focus', load)
   }, [load])
   // on the "try it" step, watch for the first message to appear
   useEffect(() => {
@@ -4182,6 +4185,23 @@ function Welcome({ onDone, onSettings, onTeams }: { onDone: () => void; onSettin
                 <button data-active={(!!st && st.inbound !== 'accept') || undefined} disabled={busy !== null || !st} onClick={() => run('inbound', () => api.setInbound(false))}>{t('settings.notifyOff')}</button>
               </span>
             </div>
+            {st?.wake_claude_here && st.wake_claude !== 'open' && (
+              <div className="wagent wagent--pref">
+                <div className="wagent__main">
+                  <span className="wagent__name">
+                    {t('settings.wakeClaudeType')}
+                    <span className="step__optional">{t('setup.recommended')}</span>
+                  </span>
+                  <span className="wagent__state">{st.can_type ? t('settings.wakeClaudeAllowed') : t('welcome.agents.wake')}</span>
+                  <More label={t('setup.details')}>
+                    <span className="wagent__state">{t('settings.wakeClaudeAccess')}</span>
+                  </More>
+                </div>
+                {st.can_type ? <span className="wagent__check">✓</span> : (
+                  <button className="btn btn--primary btn--small" disabled={busy !== null} onClick={() => run('allow-typing', api.allowTyping)}>{t('settings.wakeClaudeAllow')}</button>
+                )}
+              </div>
+            )}
             {st?.codex ? (
               <WelcomeAgent harness="Codex" name="Codex" done={codexDone} state={codexDone ? t('welcome.agents.ready') : t('welcome.agents.codexTodo')}>
                 <button className="btn btn--primary btn--small" disabled={busy !== null || !st?.bundled_cli} onClick={() => run('codex', api.installCli)}>{busy === 'codex' ? t('setup.installing') : t('setup.register')}</button>

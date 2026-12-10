@@ -96,10 +96,16 @@ pub fn caller() -> Option<Caller> {
         return Some(c);
     }
     // the Antigravity App names the conversation on every command its agent runs
-    crate::antigravity::caller_conversation().map(|id| {
+    if let Some(id) = crate::antigravity::caller_conversation() {
         let s = discover::lookup(&id);
         let name = crate::contacts::for_session(&id, None).map(|c| c.name).or_else(|| s.as_ref().and_then(|s| s.name.clone().or_else(|| s.title.clone()))).unwrap_or_else(|| short_id(&id));
-        Caller { name, harness: crate::model::Harness::Antigravity, cwd: s.as_ref().and_then(|s| s.cwd.clone()), desktop: true, id }
+        return Some(Caller { name, harness: crate::model::Harness::Antigravity, cwd: s.as_ref().and_then(|s| s.cwd.clone()), desktop: true, id });
+    }
+    // the Grok Bot app names the bot on every command it runs for one here (issue #54)
+    crate::grok::caller_bot().map(|id| {
+        let s = discover::lookup(&id);
+        let name = crate::contacts::for_session(&id, None).map(|c| c.name).or_else(|| s.as_ref().map(|s| s.display_name())).unwrap_or_else(|| short_id(&id));
+        Caller { name, harness: crate::model::Harness::Grok, cwd: None, desktop: true, id }
     })
 }
 
@@ -1130,7 +1136,21 @@ pub fn reply(store: &Store, id: &str, text: &str) -> Result<Value> {
     let target = match &orig.from_host {
         Some(h) => {
             let harness = if send::is_person(&orig.from) { crate::model::Harness::Human } else { send::harness_of(orig.from_harness.as_deref()) };
-            crate::peer::remote_target(h, orig.from_host_name.as_deref().unwrap_or(""), &orig.from, Some(orig.from_name.clone()), harness)
+            let host_name = orig.from_host_name.as_deref().unwrap_or("");
+            // a bot that signed with its name (issue #54) is answered at the id of the bot of
+            // that name there: its machine's Grok Bot knows bots only by id (issue #55)
+            let id = if harness == crate::model::Harness::Grok && !is_uuid(&orig.from) {
+                let peer = crate::peer::find_peer(h).ok().flatten();
+                let bots = send::bots_called(&orig.from, crate::peer::remote_find(&orig.from, peer.as_ref()));
+                match bots.len() {
+                    1 => bots[0].id.clone(),
+                    0 => return Err(anyhow!("{}", crate::i18n::fill(t("reply.no_bot_there"), &[("from", &orig.from), ("host", host_name)]))),
+                    n => return Err(anyhow!("{}", crate::i18n::fill(t("reply.several_bots_there"), &[("from", &orig.from), ("host", host_name), ("n", &n.to_string())]))),
+                }
+            } else {
+                orig.from.clone()
+            };
+            crate::peer::remote_target(h, host_name, &id, Some(orig.from_name.clone()), harness)
         }
         None => send::reply_target(&orig.from)?,
     };
@@ -1165,7 +1185,8 @@ pub fn reply_as_agent(store: &Store, id: &str, text: &str) -> Result<Value> {
 /// is recognized (a terminal), it is answered as before.
 fn may_reply(caller: Option<&str>, orig: &store::Letter) -> bool {
     match caller {
-        Some(me) => me.eq_ignore_ascii_case(&orig.to),
+        // a copy written to a bot's name is that bot's when the name is its own here
+        Some(me) => me.eq_ignore_ascii_case(&orig.to) || (!is_uuid(&orig.to) && send::reply_target(&orig.to).map(|s| s.id.eq_ignore_ascii_case(me)).unwrap_or(false)),
         None => true,
     }
 }

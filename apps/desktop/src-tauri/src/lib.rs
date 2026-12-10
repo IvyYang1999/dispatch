@@ -48,6 +48,9 @@ struct Cache {
 #[derive(Default)]
 struct Reviews {
     dismissed: Mutex<HashSet<String>>,
+    /// What the review window last listed: what the user has in front of them when they close
+    /// it. A copy held after that was never on screen, so closing the window does not put it away.
+    listed: Mutex<Vec<String>>,
 }
 
 /// The message the newest notification was about, until the user is back in the app. macOS
@@ -176,15 +179,17 @@ async fn wait_list(app: AppHandle) -> Result<Value, String> {
             Some(w)
         })
         .collect();
-    Ok(json!({ "mode": mode, "claude_mode": claude_mode(), "waiting": need }))
+    Ok(json!({ "mode": mode, "claude_mode": claude_mode(), "can_type": nudge::trusted(false), "waiting": need }))
 }
 
 /// Open a waiting session from the reminder, in front: the user asked for it. A Claude app
 /// session takes its messages only once someone types in it: with Wake (`claude_mode` type)
 /// Dispatch types a line in it for the user (`nudge`), and its copies are put away; when
-/// nothing else needs the user the reminder goes. Without the Accessibility permission macOS
-/// is asked to show its window, the session is only opened and the reminder stays, to press
-/// Wake again. When it is only opened, its senders are told the user opened it.
+/// nothing else needs the user the reminder goes. Without the Accessibility permission the
+/// reminder's button says Open and says beforehand that a line must be typed (issue #56): the
+/// session is only opened, nothing asks macOS for the permission here (Allow on the row does),
+/// and the reminder stays until the message is taken. When it is only opened, its senders are
+/// told the user opened it.
 #[tauri::command]
 async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     if app.state::<Waits>().waking.lock().map(|w| w.contains(&id.to_lowercase())).unwrap_or(false) {
@@ -198,7 +203,7 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     })
     .await?;
     let typing = !waits.is_empty() && claude_mode() == "type";
-    let can_type = typing && nudge::trusted(true);
+    let can_type = typing && nudge::trusted(false);
     let mut v = open_session(id.clone()).await?;
     // opened by the user now: no longer one the app could not open
     if let Ok(mut f) = app.state::<Waits>().failed.lock() {
@@ -717,16 +722,30 @@ async fn contact_remove(name: String) -> Result<Value, String> {
 /// Try a queued or failed copy again now.
 /// The copies held for review, oldest first.
 #[tauri::command]
-async fn review_list() -> Result<Vec<String>, String> {
-    blocking(|| Ok(review::queued(&Store::open()))).await
+async fn review_list(app: AppHandle) -> Result<Vec<String>, String> {
+    let list = blocking(|| Ok(review::queued(&Store::open()))).await?;
+    if let Ok(mut l) = app.state::<Reviews>().listed.lock() {
+        *l = list.clone();
+    }
+    Ok(list)
 }
 
-/// What the review window shows for one held copy; asking for it means it is on screen.
+/// Whether the review window is on screen now.
+fn review_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(REVIEW_WINDOW).map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false)
+}
+
+/// What the review window shows for one held copy. It counts as shown only while the window is
+/// on screen: the page also reads it while hidden, and the sender must not hear that the user
+/// has it in front of them when they do not (issue #57).
 #[tauri::command]
-async fn review_info(id: String) -> Result<Value, String> {
+async fn review_info(app: AppHandle, id: String) -> Result<Value, String> {
+    let visible = review_visible(&app);
     blocking(move || {
         let store = Store::open();
-        review::mark_shown(&store, &id).map_err(err)?;
+        if visible {
+            review::mark_shown(&store, &id).map_err(err)?;
+        }
         review::info(&store, &id).map_err(err)
     })
     .await
@@ -742,12 +761,17 @@ async fn review_decide(app: AppHandle, id: String, decision: String, seen: revie
     r
 }
 
-/// Put the review window away. What is still held stays held, and the window does not come
-/// back for it until something new is held or the user opens it from the feed.
+/// The window has nothing more to show (its list ran out, or the card after Send is done):
+/// it goes away. The app does this, not the user, so nothing is put away and no sender hears
+/// that the user closed it. A copy held in the meantime is shown instead (issue #57).
 #[tauri::command]
 async fn review_close(app: AppHandle) -> Result<(), String> {
     let held = blocking(|| Ok(review::queued(&Store::open()))).await?;
-    put_away(&app, held);
+    let waiting = app.state::<Reviews>().dismissed.lock().map(|d| held.iter().any(|id| !d.contains(id))).unwrap_or(false);
+    if waiting {
+        let _ = app.emit("review:changed", ());
+        return Ok(());
+    }
     if let Some(w) = app.get_webview_window(REVIEW_WINDOW) {
         let _ = w.hide();
     }
@@ -1757,6 +1781,10 @@ fn show_review(app: &AppHandle, focus: bool) {
         if focus {
             let _ = w.set_focus();
         }
+        // the page read it while hidden, so it was not counted as shown then: it is now
+        if let Some(head) = review::queued(&store).first() {
+            let _ = review::mark_shown(&store, head);
+        }
         return;
     }
     let builder = tauri::WebviewWindowBuilder::new(app, REVIEW_WINDOW, tauri::WebviewUrl::App("index.html#review".into()))
@@ -2234,8 +2262,11 @@ pub fn run() {
             // Closing the review window puts away what it holds until something new comes.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                // only what the window listed: a copy held since was never in front of the user
                 if window.label() == REVIEW_WINDOW {
-                    put_away(window.app_handle(), review::queued(&Store::open()));
+                    let listed = window.app_handle().state::<Reviews>().listed.lock().map(|l| l.clone()).unwrap_or_default();
+                    let held: Vec<String> = review::queued(&Store::open()).into_iter().filter(|id| listed.contains(id)).collect();
+                    put_away(window.app_handle(), held);
                 }
                 // closing the reminder is Later
                 if window.label() == WAIT_WINDOW {

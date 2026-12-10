@@ -35,7 +35,7 @@ enum Cmd {
     Send {
         #[arg(long)]
         to: Vec<String>,
-        /// Who it is from, when not run inside a session: a name such as a Grok bot's, which always waits for review (defaults to the session running this, else "cli"; never "app", and never another Claude Code session or Codex thread)
+        /// Who it is from, when not run inside a session: a name, which always waits for review (defaults to the session running this, a Grok bot's when the Grok Bot app ran the command, else "cli"; never "app", and never another Claude Code session or Codex thread)
         #[arg(long)]
         from: Option<String>,
         /// normal or urgent. Urgent: a Codex thread in the middle of a turn gets it inside that turn (when the shared Codex daemon runs it), and it counts as not delivered after 1 h instead of 24 h
@@ -322,8 +322,8 @@ fn main() {
 /// Who a command-line message is from.
 ///
 /// - `app` is never accepted: only the app writes as the person, and what it sends skips review.
-/// - Run inside a Claude Code session or a Codex thread, the command sends as that one, and
-///   `--from` may only name it.
+/// - Run inside a Claude Code session, a Codex thread, an Antigravity conversation or for a
+///   Grok bot by the Grok Bot app, the command sends as that one, and `--from` may only name it.
 /// - Run anywhere else, `--from` may not name a Claude Code session or a Codex thread (they are
 ///   recognized when they run the command themselves). Any other name, a Grok bot's for one, is
 ///   taken as what the sender calls itself: it always waits for the user's review, and the app

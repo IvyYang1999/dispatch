@@ -711,6 +711,8 @@ button.setup__head:hover { background: var(--row-hover); }
 .welcome__watch[data-done] .welcome__pulse { background: var(--replied); animation: none; }
 @keyframes welcome-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 .welcome__link { font-size: 13px; color: var(--accent); }
+.wait__allow { color: var(--accent); }
+.wait__allow:hover { text-decoration: underline; }
 .welcome__link:hover { text-decoration: underline; }
 .welcome__foot { display: flex; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 .wagent { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }

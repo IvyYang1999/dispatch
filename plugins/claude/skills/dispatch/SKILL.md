@@ -144,10 +144,12 @@ Computer), with the command line at `~/.dispatch/bin/dispatch`:
 - `~/.dispatch/bin/dispatch inbox --session "<your bot name>"` for messages sent to you.
 - `~/.dispatch/bin/dispatch reply <id> "<text>"` to answer one.
 
-Always pass `--from` with your bot name, so replies find you. Dispatch cannot check that
-name, so every message you send waits for the user's review in the Dispatch app; that is
-expected, not an error. Never pass the name or id of a Claude Code session or a Codex thread:
-the command refuses it.
+Always pass `--from` with your bot name. When Grok Bot runs the command on the Mac it tells
+Dispatch which bot you are, and your messages then follow the user's rules like any session's
+(their teams, the pairs they stopped being asked about); `--from` must then be your own name.
+Where Dispatch cannot tell, the name is what replies find you by, and every message you send
+waits for the user's review in the Dispatch app; that is expected, not an error. Never pass the
+name or id of a Claude Code session or a Codex thread: the command refuses it.
 
 ## Rules
 

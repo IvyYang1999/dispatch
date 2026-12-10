@@ -177,10 +177,11 @@ pub fn is_person(id: &str) -> bool {
     matches!(id, "app" | "cli" | "mcp")
 }
 
-/// Whether Dispatch itself knows who sent this: the person at the app, or a Claude Code session
-/// or Codex thread recognized when it ran the command or called the MCP server (their ids are
-/// uuids, and the command line does not let anyone else give one). Everything else is a process
-/// that did not say who it is (`cli`, `mcp`) or a name it gave itself, such as a Grok bot's.
+/// Whether Dispatch itself knows who sent this: the person at the app, or a session recognized
+/// when it ran the command or called the MCP server (a Claude Code session, a Codex thread, an
+/// Antigravity conversation, a Grok bot whose command the Grok Bot app ran: their ids are uuids,
+/// and the command line does not let anyone else give one). Everything else is a process that
+/// did not say who it is (`cli`, `mcp`) or a name it gave itself.
 pub fn recognized_sender(from: &str) -> bool {
     from == "app" || is_uuid(from)
 }
@@ -286,14 +287,19 @@ pub fn reply_target(from: &str) -> Result<Session> {
     bot_called(from, discover::local())
 }
 
-/// The one Grok bot among `sessions` whose id or name is exactly `from` (any case).
-fn bot_called(from: &str, sessions: Vec<Session>) -> Result<Session> {
+/// The Grok bots among `sessions` whose id or name is exactly `from` (any case).
+pub fn bots_called(from: &str, sessions: Vec<Session>) -> Vec<Session> {
     let want = from.trim().to_lowercase();
-    let bots: Vec<Session> = sessions
+    sessions
         .into_iter()
         .filter(|s| s.harness == Harness::Grok)
         .filter(|s| s.id.to_lowercase() == want || s.name.as_deref().map(|n| n.trim().to_lowercase() == want).unwrap_or(false) || s.display_name().trim().to_lowercase() == want)
-        .collect();
+        .collect()
+}
+
+/// The one Grok bot among `sessions` whose id or name is exactly `from` (any case).
+fn bot_called(from: &str, sessions: Vec<Session>) -> Result<Session> {
+    let bots = bots_called(from, sessions);
     match bots.len() {
         1 => Ok(bots.into_iter().next().unwrap()),
         0 => Err(anyhow!("{}", t("reply.not_a_session").replace("{from}", from))),
@@ -562,7 +568,19 @@ fn deliver_grok(store: &Store, to: &Session, letter: &mut Letter, report: Report
     if let Some((why, text)) = blocked {
         return fail(store, letter, "grok", why, t("send.failed_grok").replace("{why}", text), report);
     }
-    match crate::grok::send(&to.id, &envelope(letter)) {
+    // Grok Bot knows a bot only by its id. A copy written to a name (a reply from a machine
+    // that answered a bot at the name it signed with, issue #55) goes to the one bot of that
+    // name here; with none or several it fails now, since the backend would refuse it for as
+    // long as it was tried.
+    let bot = if is_uuid(&to.id) {
+        to.id.clone()
+    } else {
+        match bots_called(&to.id, discover::local()).as_slice() {
+            [b] => b.id.clone(),
+            _ => return fail(store, letter, "grok", "no bot of that name", t("send.grok_no_bot").replace("{name}", &to.id), report),
+        }
+    };
+    match crate::grok::send(&bot, &envelope(letter)) {
         Ok(out) => {
             store.set_status(letter, store::DELIVERED_GROK)?;
             store.append_run(&letter.id, "grok", "sent", &format!("{} {}", out.message_id, if out.accepted { "accepted" } else { "not confirmed yet" }))?;

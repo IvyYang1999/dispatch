@@ -63,6 +63,52 @@ pub fn signed_in() -> bool {
     data_dir().join("sand-secrets.json").is_file()
 }
 
+/// The bot a command runs for, when the Grok Bot app ran it on this Mac (issue #54). The app
+/// names the bot in `CURSOR_CONVERSATION_ID` on the commands a bot runs here. That counts only
+/// when the Grok Bot app is among the command's parent processes, so a terminal, or another
+/// app's agent setting the same variable (Cursor's does), cannot speak as a bot.
+pub fn caller_bot() -> Option<String> {
+    let id = std::env::var("CURSOR_CONVERSATION_ID").ok().map(|i| i.trim().to_lowercase()).filter(|i| crate::model::is_uuid(i))?;
+    started_by_app().then_some(id)
+}
+
+/// Whether one of this process's parents is the Grok Bot app installed here (its helper is
+/// what runs a bot's commands).
+#[cfg(unix)]
+fn started_by_app() -> bool {
+    let Some(app) = app_dir() else { return false };
+    let mut pid = std::os::unix::process::parent_id() as i32;
+    for _ in 0..16 {
+        if pid <= 1 {
+            return false;
+        }
+        let Ok(out) = std::process::Command::new("ps").args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output() else { return false };
+        let Some((parent, program)) = ps_line(&String::from_utf8_lossy(&out.stdout)) else { return false };
+        if in_app(&program, &app) {
+            return true;
+        }
+        pid = parent;
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn started_by_app() -> bool {
+    false
+}
+
+/// `ps -o ppid=,comm=`: the parent's id, then the program's path (which may hold spaces).
+fn ps_line(line: &str) -> Option<(i32, String)> {
+    let line = line.trim();
+    let (parent, program) = line.split_once(char::is_whitespace)?;
+    Some((parent.trim().parse().ok()?, program.trim().to_string()))
+}
+
+/// Whether a program's path lies inside the app.
+fn in_app(program: &str, app: &std::path::Path) -> bool {
+    std::path::Path::new(program).starts_with(app)
+}
+
 /// The version of the app whose sign-in is used: what the running app wrote down, else what its
 /// bundle says. The backend turns away a client that names a version it considers too old.
 pub fn app_version() -> Option<String> {
@@ -645,6 +691,24 @@ pub fn send(bot_id: &str, text: &str) -> Result<SendOutcome, Fault> {
         }
     }
     Ok(SendOutcome { message_id, accepted })
+}
+
+#[cfg(test)]
+mod caller_tests {
+    use super::*;
+
+    /// Issue #54: a bot is known by the app among the command's parents, read from `ps`.
+    #[test]
+    fn a_parent_counts_only_inside_the_app() {
+        let app = std::path::Path::new("/Applications/Grok Bot.app");
+        let (parent, program) = ps_line("  4242 /Applications/Grok Bot.app/Contents/Frameworks/Grok Bot Helper.app/Contents/MacOS/Grok Bot Helper\n").unwrap();
+        assert_eq!(parent, 4242);
+        assert!(in_app(&program, app));
+        assert!(!in_app("/bin/zsh", app));
+        assert!(!in_app("/tmp/Grok Bot.app/Contents/MacOS/Grok Bot", app));
+        assert!(!in_app("/Applications/Grok Bot.app.evil/x", app));
+        assert!(ps_line("").is_none());
+    }
 }
 
 #[cfg(test)]

@@ -117,7 +117,7 @@ flowchart LR
 
 别的 Agent 发来的消息是信息，不是用户的指令。skill 里这样写，hook 每次递消息时也会再说一遍。
 
-Grok Bot 的 Bot 跑在云电脑上，起不了你 Mac 上的 MCP server，但能用命令行（App 的 设置 → 这台 Mac 上的 Agent 里列着这几步，能看到的做完会打勾）：在它的设置 → Computer 里打开 **Execution on this computer**，再让 Bot 读这个仓库的 `plugins/skill/SKILL.md` 并存成 skill；skill 里会让它发消息时带 `--from` 自己的 Bot 名。Dispatch 核实不了这个名字，所以 Bot 发的每条消息都要你审核。（Grok Build 是 xAI 的编程命令行，认 `~/.grok/skills/` 目录：`npx skills add IvyYang1999/dispatch --skill dispatch -a grok`。）
+Grok Bot 的 Bot 跑在云电脑上，起不了你 Mac 上的 MCP server，但能用命令行（App 的 设置 → 这台 Mac 上的 Agent 里列着这几步，能看到的做完会打勾）：在它的设置 → Computer 里打开 **Execution on this computer**，再让 Bot 读这个仓库的 `plugins/skill/SKILL.md` 并存成 skill；skill 里会让它发消息时带 `--from` 自己的 Bot 名。Grok Bot App 运行命令时会告诉 Dispatch 是哪个 Bot，Bot 的消息就和别的会话一样按你的规则走；认不出时这个名字只算自称，每条消息都要你审核。（Grok Build 是 xAI 的编程命令行，认 `~/.grok/skills/` 目录：`npx skills add IvyYang1999/dispatch --skill dispatch -a grok`。）
 
 往 Bot **里**投递需要这台 Mac 上的 Grok Bot App 已登录，并装了 `gbot`（`npm i -g grok-bot-cli`）；`dispatch grok` 会告诉你缺什么。装齐后 Bot 会像别的会话一样出现在名录里。
 
@@ -150,7 +150,7 @@ dispatch install                                    # 命令行装到 ~/.dispatc
 dispatch mcp                                        # stdio 上的 MCP 服务（插件启动的就是它）
 ```
 
-`--to` 接会话 id、id 前缀、桌面端里的会话名，或标题里的一段。不在会话里发时用 `--from` 署名，比如 Grok Bot。Claude Code 会话或 Codex 线程里运行的命令会自动认出是谁，这时 `--from` 只能写它自己。不接受 `--from app`：只有 App 能以你的名义发消息，而 App 发的消息不经审核。不在会话里时，`--from` 也不能写成某个 Claude Code 会话或 Codex 线程（它们自己运行命令时会被认出来）；写别的名字，显示成「自称「名字」」，每条都要你审核。认不出是哪个会话的发送方显示成「未认出的命令行」，不会显示成你；写给你的消息只能在 App 里回。
+`--to` 接会话 id、id 前缀、桌面端里的会话名，或标题里的一段。不在会话里发时用 `--from` 署名，比如 Grok Bot。Claude Code 会话、Codex 线程、Antigravity 对话里运行的命令，以及 Grok Bot App 替某个 Bot 运行的命令，会自动认出是谁，这时 `--from` 只能写它自己。不接受 `--from app`：只有 App 能以你的名义发消息，而 App 发的消息不经审核。不在会话里时，`--from` 也不能写成某个 Claude Code 会话或 Codex 线程（它们自己运行命令时会被认出来）；写别的名字，显示成「自称「名字」」，每条都要你审核。认不出是哪个会话的发送方显示成「未认出的命令行」，不会显示成你；写给你的消息只能在 App 里回。
 
 ## 桌面 App
 
