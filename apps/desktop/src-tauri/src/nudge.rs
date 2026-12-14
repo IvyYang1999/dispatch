@@ -9,6 +9,12 @@
 //! Only the Claude app is ever typed into, and only right after the user asked for it. Nothing
 //! is typed while the screen is locked, while the user is typing, or while the Claude app shows
 //! a dialog or a sheet: the line would land in the wrong place, or mix with theirs.
+//!
+//! Opening a session does not put the keyboard in its message box: it stays where the user
+//! left it, which can be a button, the terminal panel or a page in the browser pane. So every
+//! key is pressed only while the Claude app says its message box has the keyboard, the line is
+//! pasted only into an empty box (words the user has not sent stay theirs), and Return is
+//! pressed only once the line is seen to be in the box.
 
 /// The Claude app.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -21,6 +27,7 @@ mod mac {
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+    use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags, CGKeyCode};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -38,6 +45,7 @@ mod mac {
         static kAXTrustedCheckOptionPrompt: CFStringRef;
         fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
         fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
+        fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: CFTypeRef) -> i32;
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -107,6 +115,89 @@ mod mac {
         let sheets = attribute(w, "AXSheets").and_then(|v| v.downcast::<CFArray>()).map(|a| a.len() > 0).unwrap_or(false);
         modal || sheets || matches!(subrole.as_str(), "AXDialog" | "AXSystemDialog")
     }
+
+    /// The Claude app as an accessibility element we own.
+    fn app_element(pid: i32) -> Option<CFType> {
+        // SAFETY: AXUIElementCreateApplication follows the create rule; null is checked
+        unsafe {
+            let app = AXUIElementCreateApplication(pid);
+            (!app.is_null()).then(|| CFType::wrap_under_create_rule(app as CFTypeRef))
+        }
+    }
+
+    /// Ask the Claude app to describe what is in its window. It is an Electron app: until
+    /// something asks, it says nothing about what its window holds, and nothing could be
+    /// checked. Asking is what assistive tools do; it changes nothing the user sees.
+    fn describe(pid: i32) {
+        let Some(app) = app_element(pid) else { return };
+        let key = CFString::from_static_string("AXManualAccessibility");
+        // SAFETY: a live element, a CFString and a CFBoolean that outlive the call
+        unsafe { AXUIElementSetAttributeValue(app.as_CFTypeRef(), key.as_concrete_TypeRef(), CFBoolean::true_value().as_CFTypeRef()) };
+    }
+
+    fn word(element: AXUIElementRef, name: &'static str) -> String {
+        attribute(element, name).and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default()
+    }
+
+    /// Whether what has the keyboard is the box a message to the session is typed in, by what
+    /// the Claude app says about it (seen 2026-12-14 with Claude 18.35363): a text area it
+    /// calls "Prompt", inside its composer (`around`: the style classes of what it sits in).
+    /// Both are asked for, since a page in the app's browser pane can have a "Prompt" box of
+    /// its own. When a later Claude names these differently, nothing is typed.
+    fn is_message_box(role: &str, label: &str, around: &[String]) -> bool {
+        role == "AXTextArea" && label == "Prompt" && around.iter().any(|class| class.contains("composer"))
+    }
+
+    /// The Claude app's message box, when it is what has the keyboard.
+    fn message_box(pid: i32) -> Option<CFType> {
+        let app = app_element(pid)?;
+        let focused = attribute(app.as_CFTypeRef(), "AXFocusedUIElement")?;
+        let mut around = vec![];
+        let mut at = attribute(focused.as_CFTypeRef(), "AXParent");
+        for _ in 0..12 {
+            let Some(parent) = at else { break };
+            if let Some(classes) = attribute(parent.as_CFTypeRef(), "AXDOMClassList").and_then(|v| v.downcast::<CFArray>()) {
+                for class in classes.iter() {
+                    // SAFETY: an item of a CFArray the element handed us, kept alive by it
+                    if let Some(class) = unsafe { CFType::wrap_under_get_rule(*class as CFTypeRef) }.downcast::<CFString>() {
+                        around.push(class.to_string());
+                    }
+                }
+            }
+            at = attribute(parent.as_CFTypeRef(), "AXParent");
+        }
+        let f = focused.as_CFTypeRef();
+        is_message_box(&word(f, "AXRole"), &word(f, "AXDescription"), &around).then_some(focused)
+    }
+
+    /// How many characters the box holds.
+    fn held(message_box: &CFType) -> Option<i64> {
+        attribute(message_box.as_CFTypeRef(), "AXNumberOfCharacters").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64())
+    }
+
+    /// Whether the box holds no words: an empty one holds a line end. What it holds is looked
+    /// at for this only, and kept nowhere.
+    fn empty(message_box: &CFType) -> bool {
+        attribute(message_box.as_CFTypeRef(), "AXValue").and_then(|v| v.downcast::<CFString>()).is_some_and(|v| v.to_string().trim().is_empty())
+    }
+
+    /// Wait for the pasted line to show in the box, which held `before` characters. A key the
+    /// app did not take leaves the box as it was, and then Return must not follow.
+    fn arrived(pid: i32, before: Option<i64>) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            let now = message_box(pid).as_ref().and_then(held);
+            if matches!((before, now), (Some(before), Some(now)) if now > before) {
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_millis(1500) {
+                return Err("the line did not arrive in the Claude app's message box".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    const NOT_IN_THE_BOX: &str = "the keyboard is not in the Claude app's message box";
 
     const KEY_V: CGKeyCode = 9;
     const KEY_RETURN: CGKeyCode = 36;
@@ -233,7 +324,16 @@ mod mac {
         }
     }
 
+    /// Press a key in the Claude app. Checked right before each one: the app is in front and
+    /// its message box has the keyboard. Anything else, and nothing is pressed.
     fn press(pid: i32, key: CGKeyCode, command: bool) -> Result<(), String> {
+        match front() {
+            Some((id, p)) if id == CLAUDE && p == pid => {}
+            _ => return Err("the Claude app is no longer in front".into()),
+        }
+        if message_box(pid).is_none() {
+            return Err(NOT_IN_THE_BOX.into());
+        }
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).map_err(|_| "no event source".to_string())?;
         for down in [true, false] {
             let e = CGEvent::new_keyboard_event(source.clone(), key, down).map_err(|_| "no key event".to_string())?;
@@ -261,6 +361,8 @@ mod mac {
                 _ => std::thread::sleep(Duration::from_millis(100)),
             }
         };
+        // asked now, so that it has an answer once the session shows
+        describe(pid);
         // the link switches the window to the session: give it a moment to show it
         std::thread::sleep(Duration::from_millis(1500));
         if screen_locked() {
@@ -276,17 +378,55 @@ mod mac {
             Some((id, p)) if id == CLAUDE && p == pid => {}
             _ => return Err("the Claude app is no longer in front".into()),
         }
+        let Some(message_box) = message_box(pid) else { return Err(NOT_IN_THE_BOX.into()) };
+        if !empty(&message_box) {
+            return Err("the Claude app's message box holds words that were not sent".into());
+        }
+        let before = held(&message_box);
         objc2::rc::autoreleasepool(|_| {
             let saved = save();
             put_text(line);
-            let typed = press(pid, KEY_V, true).and_then(|_| {
-                std::thread::sleep(Duration::from_millis(200));
-                press(pid, KEY_RETURN, false)
-            });
+            let typed = press(pid, KEY_V, true).and_then(|_| arrived(pid, before)).and_then(|_| press(pid, KEY_RETURN, false));
             std::thread::sleep(Duration::from_millis(400));
             restore(&saved);
             typed
         })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn classes(list: &[&str]) -> Vec<String> {
+            list.iter().map(|c| c.to_string()).collect()
+        }
+
+        #[test]
+        fn only_the_sessions_message_box_is_typed_into() {
+            let composer = classes(&["relative", "flex", "rounded-composer", "py-2"]);
+            assert!(is_message_box("AXTextArea", "Prompt", &composer));
+            // a button the user clicked last: Return would press it again
+            assert!(!is_message_box("AXButton", "Run", &composer));
+            // the terminal panel: the line would run as a command
+            assert!(!is_message_box("AXTextArea", "Terminal input", &classes(&["xterm-helper-textarea"])));
+            // a page in the browser pane with a box of the same name
+            assert!(!is_message_box("AXTextArea", "Prompt", &classes(&["chat", "form"])));
+            // another box inside the composer, and a session's name being changed
+            assert!(!is_message_box("AXComboBox", "", &composer));
+            assert!(!is_message_box("AXTextField", "Prompt", &composer));
+            // an app that says nothing about its window
+            assert!(!is_message_box("", "", &[]));
+        }
+
+        /// Reads only: what the running Claude app says has the keyboard now. Run by hand.
+        #[test]
+        #[ignore]
+        fn what_the_claude_app_says_has_the_keyboard() {
+            let rows = String::from_utf8(std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().unwrap().stdout).unwrap();
+            let pid: i32 = rows.lines().find(|r| r.trim_end().ends_with("Claude.app/Contents/MacOS/Claude")).and_then(|r| r.split_whitespace().next()).and_then(|p| p.parse().ok()).expect("the Claude app is running");
+            let found = message_box(pid);
+            eprintln!("message box has the keyboard: {}, holds {:?} characters, empty: {:?}", found.is_some(), found.as_ref().and_then(held), found.as_ref().map(empty));
+        }
     }
 }
 
