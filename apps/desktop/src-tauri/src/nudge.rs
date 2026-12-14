@@ -715,6 +715,164 @@ mod mac {
             }
         }
 
+        extern "C" {
+            fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> i32;
+        }
+
+        fn claude_pid() -> Option<i32> {
+            let rows = String::from_utf8(std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().ok()?.stdout).ok()?;
+            rows.lines().find(|r| r.trim_end().ends_with("Claude.app/Contents/MacOS/Claude")).and_then(|r| r.split_whitespace().next()).and_then(|p| p.parse().ok())
+        }
+
+        fn window(pid: i32) -> Option<CFType> {
+            app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedWindow").or_else(|| attribute(app.as_CFTypeRef(), "AXMainWindow")))
+        }
+
+        fn kids(e: AXUIElementRef) -> Vec<CFType> {
+            let Some(list) = attribute(e, "AXChildren").and_then(|v| v.downcast::<CFArray>()) else { return vec![] };
+            // SAFETY: items of a CFArray the element handed us; each is retained here
+            list.iter().map(|k| unsafe { CFType::wrap_under_get_rule(*k as CFTypeRef) }).collect()
+        }
+
+        fn buttons(e: &CFType, depth: usize, seen: &mut usize, out: &mut Vec<(String, CFType)>) {
+            *seen += 1;
+            if depth > 30 || *seen > 400 {
+                return;
+            }
+            let r = e.as_CFTypeRef();
+            if word(r, "AXRole") == "AXButton" {
+                let label = [word(r, "AXDescription"), word(r, "AXTitle")].into_iter().find(|l| !l.is_empty()).unwrap_or_default();
+                out.push((label, e.clone()));
+                return;
+            }
+            for k in kids(r) {
+                buttons(&k, depth + 1, seen, out);
+            }
+        }
+
+        /// The buttons right around the message box, by what the app calls them: climbs from
+        /// the box while what is found stays small, so the conversation above is never read.
+        fn buttons_around(message_box: &CFType) -> Vec<(String, CFType)> {
+            let mut best = vec![];
+            let mut at = attribute(message_box.as_CFTypeRef(), "AXParent");
+            for _ in 0..8 {
+                let Some(parent) = at else { break };
+                let (mut all, mut seen) = (vec![], 0);
+                buttons(&parent, 0, &mut seen, &mut all);
+                if seen > 150 {
+                    break;
+                }
+                best = all;
+                at = attribute(parent.as_CFTypeRef(), "AXParent");
+            }
+            best
+        }
+
+        fn text_of(b: &CFType) -> String {
+            attribute(b.as_CFTypeRef(), "AXValue").and_then(|v| v.downcast::<CFString>()).map(|v| v.to_string()).unwrap_or_default()
+        }
+
+        /// No key at all: the words are put in the box wherever the keyboard is, and the app's
+        /// own Send button is pressed through the accessibility interface.
+        fn no_keys(pid: i32, session: &str, to: &str, n: u8, tag: &str, report: &mut Report) -> bool {
+            report.say(format!("  第 {n} 条 · {tag}"));
+            let look = || window(pid).and_then(|w| find_box(&w, session, 0, &mut 0));
+            let Some(b) = look() else {
+                report.say("    窗口里找不到这个会话的输入框，这一种不试了。");
+                return false;
+            };
+            if !empty(&b) {
+                report.say("    输入框里有字，这一种不试了。");
+                return false;
+            }
+            let (text, marker) = test_line(to, n, tag);
+            let value = CFString::new(&text);
+            let code = set(&b, "AXValue", value.as_CFTypeRef());
+            let put = wait(Duration::from_millis(1500), || look().is_some_and(|b| text_of(&b).contains(&marker)));
+            report.say(format!("    直接把整段字放进输入框（返回 {code}）：{}", if put { "放进去了" } else { "没放进去" }));
+            if !put {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+            let all = buttons_around(&b);
+            report.say(format!("    输入框旁边的按钮：{:?}", all.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>()));
+            let send = all.iter().find(|(l, _)| l.to_lowercase().contains("send"));
+            let sent = send.is_some_and(|(_, button)| {
+                let action = CFString::from_static_string("AXPress");
+                // SAFETY: a live element and a CFString that outlives the call
+                let code = unsafe { AXUIElementPerformAction(button.as_CFTypeRef(), action.as_concrete_TypeRef()) };
+                code == 0 && wait(Duration::from_secs(3), || look().is_some_and(|b| empty(&b)))
+            });
+            report.say(format!("    按发送按钮：{}", match (send.is_some(), sent) {
+                (false, _) => "没找到发送按钮",
+                (true, true) => "输入框清空了，看起来发出去了",
+                (true, false) => "按了没反应",
+            }));
+            if !sent {
+                let nothing = CFString::new("");
+                if let Some(b) = look() {
+                    set(&b, "AXValue", nothing.as_CFTypeRef());
+                }
+                if !wait(Duration::from_millis(1500), || look().is_some_and(|b| empty(&b))) {
+                    report.say("    测试文字还留在输入框里，请手动删掉。");
+                }
+            }
+            sent
+        }
+
+        /// The same, with the Claude app never brought to the front: the link is opened behind
+        /// whatever the user has in front, and nothing is sent to the app in front.
+        #[test]
+        #[ignore]
+        fn a_line_gets_in_while_the_claude_app_stays_behind() {
+            let session = std::env::var("DISPATCH_TYPE_TEST_SESSION").expect("DISPATCH_TYPE_TEST_SESSION");
+            let to = std::env::var("DISPATCH_TYPE_TEST_TO").expect("DISPATCH_TYPE_TEST_TO");
+            assert!(std::env::var("DISPATCH_HOME").is_ok_and(|h| h.contains("scratchpad")), "a scratch store only");
+            let mut report = Report(std::env::var("DISPATCH_TYPE_TEST_REPORT").ok().and_then(|p| std::fs::File::create(p).ok()));
+            if inside_claude() {
+                return report.say("结果：这次是在 Claude 里面跑的，不算数，什么都没做。请打开 macOS 自带的「终端」App，在那里跑。");
+            }
+            if !trusted(true) {
+                return report.say("结果：「终端」还没有辅助功能权限，什么都没做。");
+            }
+            let Some(pid) = claude_pid() else { return report.say("结果：Claude 没在运行，什么都没做。") };
+            let behind = || !matches!(front(), Some((id, _)) if id == CLAUDE);
+            if !behind() {
+                return report.say("结果：Claude 现在就在最前面，这个测试要它在后台。请点一下「终端」窗口再跑。");
+            }
+            describe(pid);
+            std::thread::sleep(Duration::from_millis(600));
+            let shown_before = window(pid).is_some_and(|w| find_box(&w, &session, 0, &mut 0).is_some());
+            assert!(std::process::Command::new("open").args(["-g", &format!("claude://code/continue?session={session}")]).status().unwrap().success());
+            std::thread::sleep(Duration::from_millis(1500));
+            if screen_locked() {
+                return report.say("结果：屏幕锁着，什么都没做。");
+            }
+            if !keys_quiet(Duration::from_millis(700), Duration::from_secs(6)) {
+                return report.say("结果：键盘一直有人在按，什么都没做。请跑的时候先别碰键盘。");
+            }
+            let shown = wait(Duration::from_secs(5), || window(pid).is_some_and(|w| find_box(&w, &session, 0, &mut 0).is_some()));
+            report.say(format!("1 在后台打开会话：打开前窗口里{}这个会话；打开后窗口里{}这个会话；Claude {}。", if shown_before { "就是" } else { "不是" }, if shown { "是" } else { "不是" }, if behind() { "留在后台" } else { "被带到了最前面" }));
+            if !shown {
+                return report.say("结果：在后台打开链接，Claude 的窗口没有切到这个会话。没有放字，没有按键。");
+            }
+            if !behind() {
+                return report.say("结果：用后台方式打开链接，Claude 还是来到了最前面。没有放字，没有按键。");
+            }
+            if dialog_up(pid) {
+                return report.say("结果：Claude 正显示一个对话框，什么都没做。");
+            }
+
+            report.say("2 Claude 在后台：");
+            let sent_6 = no_keys(pid, &session, &to, 6, "Claude 在后台，直接放字，按发送按钮，一个键都不按", &mut report);
+            let run = Run { pid, session: &session, to: &to, in_front: false };
+            let sent_4 = run.direct(4, "Claude 在后台，直接放字，回车只发给 Claude 程序", &mut report);
+            let sent_5 = run.paste(5, "Claude 在后台，粘贴，按键只发给 Claude 程序", Route::Pid, &mut report);
+            report.say(format!("    这一段结束时 Claude 仍在后台：{}", if behind() { "是" } else { "否，它被带到了最前面" }));
+            let claimed: Vec<&str> = [(sent_6, "6"), (sent_4, "4"), (sent_5, "5")].into_iter().filter(|(ok, _)| *ok).map(|(_, n)| n).collect();
+            report.say(format!("结果：从输入框看，发出去了 {} 条（第 {} 条）。到底收到哪几条，以 Claude 会话里出现的为准。", claimed.len(), if claimed.is_empty() { "无".to_string() } else { claimed.join("、") }));
+        }
+
         #[test]
         #[ignore]
         fn which_way_a_line_gets_into_a_claude_session() {
