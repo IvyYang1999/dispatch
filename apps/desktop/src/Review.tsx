@@ -169,7 +169,7 @@ export function Review() {
       setHold(false)
       setResult({
         sent,
-        title: !sent ? t('review.notSent') : decision === 'trust' ? t('review.sentTrusted') : t('review.sentTitle'),
+        title: !sent ? t('review.notSent') : decision === 'trust' ? (info?.task ? t('review.sentTrustedTask') : t('review.sentTrusted')) : t('review.sentTitle'),
         detail: sent ? r.plain ?? r.detail ?? '' : t('review.notSentDetail'),
         to: info.session?.name ?? info.to_name,
         more: ids.length > 1,
@@ -281,7 +281,8 @@ export function Review() {
               </div>
             </div>
           </div>
-          {info.first_time && <div className="review__first">{t('review.firstTime')}</div>}
+          {info.task && <div className="review__first">{t('review.taskRun', { name: plain(info.task.name) })}</div>}
+          {info.first_time && !info.task && <div className="review__first">{t('review.firstTime')}</div>}
 
           <dl className="review__facts">
             {appName && (
@@ -352,7 +353,7 @@ export function Review() {
               ) : (
                 <label className="review__always">
                   <input type="checkbox" checked={always} disabled={busy || !info.waiting} onChange={(e) => setAlways(e.target.checked)} />
-                  <span>{t('review.trustBox')}</span>
+                  <span>{info.task ? t('review.trustBoxTask', { name: plain(info.task.name) }) : t('review.trustBox')}</span>
                 </label>
               )}
               <button className="btn" disabled={busy || !info.waiting} onClick={() => decide('decline')}>{t('review.decline')}</button>

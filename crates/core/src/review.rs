@@ -204,12 +204,31 @@ pub fn app_installed(store: &Store) -> bool {
     alive_file(store).exists()
 }
 
+/// How "don't ask again" names a scheduled task in the Claude desktop app.
+pub const TASK_PREFIX: &str = "claude-task:";
+
+/// Who a sender is let through as: a run of a scheduled task in the Claude desktop app as the
+/// task, since every run is a new session (issue #58); any other sender as itself.
+pub fn sender_key(from: &str) -> String {
+    match crate::claude::scheduled_run(from) {
+        Some(r) => format!("{TASK_PREFIX}{}", r.task.to_lowercase()),
+        None => from.to_lowercase(),
+    }
+}
+
+/// Whether the user let this sender, or the scheduled task it is a run of, write to this
+/// recipient without asking.
+fn trusted_sender(store: &Store, from: &str, to: &str, to_host: Option<&str>) -> bool {
+    trusted(store, from, to, to_host) || trusted(store, &sender_key(from), to, to_host)
+}
+
 /// The user let this sender write to this recipient without asking each time: for this pair
-/// (the review window's "don't ask again"), or by putting both in one team that lets its
-/// members (`teams::Rules::skip_review`).
+/// (the review window's "don't ask again", kept for the task when the sender is a scheduled
+/// task's run), or by putting both in one team that lets its members
+/// (`teams::Rules::skip_review`).
 fn standing(store: &Store, from: &str, to: &Session) -> bool {
     let host = to.host.as_ref().map(|h| h.id.as_str());
-    trusted(store, from, &to.id, host) || crate::teams::load().writes_unseen(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
+    trusted_sender(store, from, &to.id, host) || crate::teams::load().writes_unseen(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
 }
 
 /// Whether a message from `from` to `to` waits for the user. Not when the user sent it from
@@ -339,7 +358,8 @@ pub fn decide(store: &Store, letter_id: &str, decision: &str, seen: &Seen) -> Re
             // a sender Dispatch could not recognize is never let through for next time
             let trusting = decision == "trust" && send::recognized_sender(&l.from);
             if trusting {
-                trust(store, &l.from, &l.to, l.to_host.as_deref())?;
+                // a scheduled task's run is let through as the task: its next run is a new session
+                trust(store, &sender_key(&l.from), &l.to, l.to_host.as_deref())?;
             }
             // before it can leave: what the user saw of this very text, and when
             let mark = store::Mark { state: if seen.whole { store::MARK_FULL } else { store::MARK_PART }.into(), at: Some(store::now_text()), digest: Some(seen.digest.clone()), signature: None };
@@ -421,6 +441,8 @@ pub fn info(store: &Store, letter_id: &str) -> Result<Value> {
     let local_question = target.as_ref().filter(|s| s.host.is_none()).and_then(|s| crate::transcript::last_matching(s, |t| is_question(t) && !t.via_dispatch));
     let last_query = local_question.or_else(|| last_query(&turns));
     let runs = store.runs(&l.id);
+    // a run of a scheduled task: the window says which, and "don't ask again" is for the task
+    let task = if send::recognized_sender(&l.from) { crate::claude::scheduled_run(&l.from) } else { None };
     Ok(json!({
         "letter_id": l.id,
         "short_id": short_id(&l.id),
@@ -454,7 +476,8 @@ pub fn info(store: &Store, letter_id: &str) -> Result<Value> {
         "last_query": last_query,
         "transcript_available": readable,
         "review": summary(store, &runs),
-        "first_time": !trusted(store, &l.from, &l.to, l.to_host.as_deref()),
+        "task": task.map(|r| json!({ "id": r.task, "name": r.title.unwrap_or_else(|| r.task.clone()) })),
+        "first_time": !trusted_sender(store, &l.from, &l.to, l.to_host.as_deref()),
         "mode": mode(),
         "queued": queued(store).len(),
     }))
@@ -900,6 +923,52 @@ mod tests {
         let person = session("app", Harness::Human, None);
         assert!(!needed(&store, "app", &to), "the user wrote it in the app");
         assert!(!needed(&store, agent, &person), "a reply to the person lands in the feed");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// Every run of a scheduled task in the Claude desktop app is a new session: "don't ask
+    /// again" on one run's message is kept for the task, so its next run writes to that
+    /// recipient without asking, while any other session, or another recipient, still asks
+    /// (issue #58).
+    #[test]
+    fn letting_a_scheduled_task_through_covers_its_next_runs() {
+        let dir = std::env::temp_dir().join(format!("dispatch-review-task-{}", uuid::Uuid::new_v4()));
+        let records = dir.join("records").join("account").join("org");
+        fs::create_dir_all(&records).unwrap();
+        let run1 = "a1a1a1a1-1111-4222-8333-444455556666";
+        let run2 = "a2a2a2a2-1111-4222-8333-444455556666";
+        let other = "dddddddd-1111-4222-8333-444455556666";
+        let b = "bbbbbbbb-1111-4222-8333-444455556666";
+        let c = "cccccccc-1111-4222-8333-444455556666";
+        let record = |app: &str, cli: &str, task: Option<&str>| fs::write(records.join(format!("{app}.json")), json!({ "sessionId": app, "cliSessionId": cli, "title": "Daily check", "scheduledTaskId": task }).to_string()).unwrap();
+        record("local_run1", run1, Some("daily-check"));
+        record("local_run2", run2, Some("daily-check"));
+        record("local_other", other, None);
+        crate::claude::set_thread_records_root(Some(dir.join("records")));
+        crate::store::set_thread_root(Some(dir.join("store")));
+        let store = Store::open();
+        touch_app(&store);
+        let send_from = |from: &str, to: &str| send::send(&store, send::Request { to: session(to, Harness::Claude, None), from: from.into(), from_name: "Daily check".into(), text: "hello".into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review: true, quiet: false, channel: None }).unwrap();
+
+        assert_eq!(sender_key(run1), format!("{TASK_PREFIX}daily-check"));
+        assert_eq!(sender_key(other), other);
+        let first = send_from(run1, b);
+        assert_eq!(first.route, "review", "the task's first message to b waits");
+        let v = info(&store, &first.letter_id).unwrap();
+        assert_eq!((v["task"]["id"].as_str(), v["task"]["name"].as_str()), (Some("daily-check"), Some("Daily check")));
+        assert_eq!(v["first_time"], true);
+        let out = decide(&store, &first.letter_id, "trust", &seen(&store, &first.letter_id, true)).unwrap();
+        assert_eq!(out["decision"], "trusted");
+        assert!(trusted(&store, &format!("{TASK_PREFIX}daily-check"), b, None), "kept for the task");
+
+        assert!(!needed(&store, run2, &session(b, Harness::Claude, None)), "the task's next run writes to b without asking");
+        assert_eq!(skipped(&store, run2, &session(b, Harness::Claude, None)).unwrap().state, store::MARK_STANDING, "and says the user let it through");
+        assert!(needed(&store, run2, &session(c, Harness::Claude, None)), "to another recipient it still asks");
+        assert!(needed(&store, other, &session(b, Harness::Claude, None)), "a session that is no run of the task still asks");
+        assert!(info(&store, &send_from(other, b).letter_id).unwrap()["task"].is_null());
+
+        crate::claude::set_thread_records_root(None);
+        crate::store::set_thread_root(None);
         let _ = fs::remove_dir_all(dir);
     }
 

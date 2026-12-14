@@ -346,6 +346,8 @@ export interface ReviewInfo {
   transcript_available: boolean
   review: ReviewState | null
   first_time: boolean
+  /** The sender is a run of this scheduled task: "don't ask again" is kept for the task. */
+  task?: { id: string; name: string } | null
   mode: 'off' | 'new' | 'all'
   queued: number
 }

@@ -395,34 +395,91 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+thread_local! {
+    /// The desktop app's records folder for this thread alone, ahead of the environment: how a
+    /// test gives sessions a record of its own.
+    static RECORDS_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Make this thread read the desktop app's records from `root` (None: back to the environment).
+pub fn set_thread_records_root(root: Option<PathBuf>) {
+    RECORDS_ROOT.with(|r| *r.borrow_mut() = root);
+}
+
 /// Where the Claude desktop app keeps a record of each of its Code sessions.
 fn desktop_records_root() -> PathBuf {
+    if let Some(r) = RECORDS_ROOT.with(|r| r.borrow().clone()) {
+        return r;
+    }
     if let Ok(d) = std::env::var("DISPATCH_CLAUDE_APP_SESSIONS") {
         return d.into();
     }
     home_dir().join("Library/Application Support/Claude/claude-code-sessions")
 }
 
-/// The Claude desktop app's Code sessions, as Claude Code session id → the app's own id
-/// (`local_…`, what `claude://code/continue` opens). These records are there whether or not the
-/// session is running, so a closed desktop session is opened in the app, not in a terminal.
-pub fn desktop_sessions() -> std::sync::Arc<std::collections::HashMap<String, String>> {
-    type Kept = (Instant, std::sync::Arc<std::collections::HashMap<String, String>>);
+/// A run of a scheduled task in the Claude desktop app: the task's id, and the run's title (the
+/// task's, unless the run was renamed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledRun {
+    pub task: String,
+    pub title: Option<String>,
+}
+
+/// What the desktop app's records say, by Claude Code session id: the app's own id for the
+/// session, and the scheduled task it is a run of.
+#[derive(Debug, Default)]
+struct DesktopIndex {
+    app_ids: std::sync::Arc<std::collections::HashMap<String, String>>,
+    runs: std::collections::HashMap<String, ScheduledRun>,
+}
+
+/// The desktop app's records, read again when what was read is older than `max_age`.
+fn desktop_index(max_age: Duration) -> std::sync::Arc<DesktopIndex> {
+    type Kept = (PathBuf, Instant, std::sync::Arc<DesktopIndex>);
     static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
-    if let Some((at, m)) = KEPT.lock().ok().and_then(|k| k.clone()) {
-        if at.elapsed() < Duration::from_secs(30) {
+    let root = desktop_records_root();
+    if let Some((r, at, m)) = KEPT.lock().ok().and_then(|k| k.clone()) {
+        if r == root && at.elapsed() < max_age {
             return m;
         }
     }
-    let m = std::sync::Arc::new(desktop_sessions_in(&desktop_records_root()));
+    let m = std::sync::Arc::new(desktop_index_in(&root));
     if let Ok(mut k) = KEPT.lock() {
-        *k = Some((Instant::now(), m.clone()));
+        *k = Some((root, Instant::now(), m.clone()));
     }
     m
 }
 
-fn desktop_sessions_in(root: &Path) -> std::collections::HashMap<String, String> {
-    let mut out = std::collections::HashMap::new();
+/// The Claude desktop app's Code sessions, as Claude Code session id → the app's own id
+/// (`local_…`, what `claude://code/continue` opens). These records are there whether or not the
+/// session is running, so a closed desktop session is opened in the app, not in a terminal.
+pub fn desktop_sessions() -> std::sync::Arc<std::collections::HashMap<String, String>> {
+    desktop_index(Duration::from_secs(30)).app_ids.clone()
+}
+
+/// The scheduled task a Claude session is a run of, as the desktop app's record of the run says.
+/// Every run starts a new session, so what the user decides about one run is kept for the task
+/// (issue #58). A run that started after the records were last read is looked for again.
+pub fn scheduled_run(session_id: &str) -> Option<ScheduledRun> {
+    let id = session_id.trim().to_lowercase();
+    if !is_uuid(&id) {
+        return None;
+    }
+    if let Some(r) = desktop_index(Duration::from_secs(30)).runs.get(&id) {
+        return Some(r.clone());
+    }
+    desktop_index(Duration::from_secs(5)).runs.get(&id).cloned()
+}
+
+/// A scheduled task's id as the app writes it: a short slug, nothing else.
+fn task_id(v: &str) -> Option<String> {
+    let v = v.trim();
+    (!v.is_empty() && v.len() <= 128 && v.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then(|| v.to_string())
+}
+
+fn desktop_index_in(root: &Path) -> DesktopIndex {
+    let mut app_ids = std::collections::HashMap::new();
+    let mut runs = std::collections::HashMap::new();
     for e in walkdir::WalkDir::new(root).max_depth(3).into_iter().flatten() {
         let name = e.file_name().to_string_lossy();
         if !e.file_type().is_file() || !name.starts_with("local_") || !name.ends_with(".json") {
@@ -430,14 +487,20 @@ fn desktop_sessions_in(root: &Path) -> std::collections::HashMap<String, String>
         }
         let Some(r) = read_json(e.path(), 4 * 1024 * 1024) else { continue };
         let Some(app_id) = r.get("sessionId").and_then(|v| v.as_str()).filter(|s| s.starts_with("local_")) else { continue };
+        let task = r.get("scheduledTaskId").and_then(|v| v.as_str()).and_then(task_id);
+        let title = r.get("title").and_then(|v| v.as_str()).map(crate::model::one_line).filter(|t| !t.is_empty());
         // the session it runs now, and the one it last answered from (a resume can start a new one)
         for k in ["cliSessionId", "lastAssistantCliSessionId"] {
             if let Some(id) = r.get(k).and_then(|v| v.as_str()).filter(|id| is_uuid(id)) {
-                out.entry(id.to_lowercase()).or_insert_with(|| app_id.to_string());
+                let id = id.to_lowercase();
+                if let Some(task) = &task {
+                    runs.entry(id.clone()).or_insert_with(|| ScheduledRun { task: task.clone(), title: title.clone() });
+                }
+                app_ids.entry(id).or_insert_with(|| app_id.to_string());
             }
         }
     }
-    out
+    DesktopIndex { app_ids: std::sync::Arc::new(app_ids), runs }
 }
 
 /// The end of a file, whole lines only.
@@ -885,11 +948,27 @@ mod tests {
         fs::write(inner.join("local_bbbb.json"), r#"{"sessionId":"not-local","cliSessionId":"22222222-2222-4333-8444-555555555555"}"#).unwrap();
         fs::write(inner.join("other.json"), r#"{"sessionId":"local_cccc","cliSessionId":"33333333-2222-4333-8444-555555555555"}"#).unwrap();
         fs::write(inner.join("local_dddd.json"), "not json").unwrap();
-        let m = desktop_sessions_in(&dir);
+        let ix = desktop_index_in(&dir);
+        let m = &ix.app_ids;
         assert_eq!(m.get("42929d07-e293-4aec-8927-2f82342da663").map(String::as_str), Some("local_aaaa"));
         assert_eq!(m.get("11111111-2222-4333-8444-555555555555").map(String::as_str), Some("local_aaaa"));
         assert_eq!(m.len(), 2, "only the app's own records, and only what they say");
-        assert!(desktop_sessions_in(&dir.join("missing")).is_empty());
+        assert!(ix.runs.is_empty(), "none of them is a scheduled task's run");
+        assert!(desktop_index_in(&dir.join("missing")).app_ids.is_empty());
+
+        // a scheduled task's runs: each its own session, all of one task
+        fs::write(inner.join("local_run1.json"), r#"{"sessionId":"local_run1","cliSessionId":"44444444-2222-4333-8444-555555555555","title":"Daily\ncheck","scheduledTaskId":"daily-check"}"#).unwrap();
+        fs::write(inner.join("local_run2.json"), r#"{"sessionId":"local_run2","cliSessionId":"55555555-2222-4333-8444-555555555555","scheduledTaskId":"daily-check"}"#).unwrap();
+        fs::write(inner.join("local_odd.json"), r#"{"sessionId":"local_odd","cliSessionId":"66666666-2222-4333-8444-555555555555","scheduledTaskId":"not a task id"}"#).unwrap();
+        let ix = desktop_index_in(&dir);
+        assert_eq!(ix.runs.get("44444444-2222-4333-8444-555555555555"), Some(&ScheduledRun { task: "daily-check".into(), title: Some("Daily check".into()) }), "the title is one line");
+        assert_eq!(ix.runs.get("55555555-2222-4333-8444-555555555555").map(|r| r.task.as_str()), Some("daily-check"));
+        assert!(!ix.runs.contains_key("66666666-2222-4333-8444-555555555555"), "an id that is no task's slug is not taken");
+        set_thread_records_root(Some(dir.clone()));
+        assert_eq!(scheduled_run("44444444-2222-4333-8444-555555555555").map(|r| r.task), Some("daily-check".into()));
+        assert_eq!(scheduled_run("42929d07-e293-4aec-8927-2f82342da663"), None);
+        assert_eq!(scheduled_run("cli"), None);
+        set_thread_records_root(None);
         let _ = fs::remove_dir_all(dir);
     }
 
