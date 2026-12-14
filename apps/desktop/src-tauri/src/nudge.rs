@@ -12,10 +12,17 @@
 //!
 //! Opening a session does not put the keyboard in its message box: it stays where the user
 //! left it, which can be a button, the terminal panel or a page in the browser pane. And the
-//! window may show another session than the one asked for. So every key is pressed only while
-//! the Claude app says its window shows that session and its message box has the keyboard, the
-//! line is pasted only into an empty box (words the user has not sent stay theirs), and Return
-//! is pressed only once the line is seen to be in the box.
+//! window may show another session than the one asked for. So Dispatch puts the keyboard in
+//! that session's message box itself, through the accessibility interface (no key, no click),
+//! and every key is pressed only while the Claude app says its window shows that session and
+//! its message box has the keyboard. The line is pasted only into an empty box (words the user
+//! has not sent stay theirs), and Return is pressed only once the line is seen to be in the box.
+//!
+//! Seen from outside the Claude app on 2026-12-14 (a run from Terminal): the keyboard is not in
+//! the box after the link opens the session; putting it there this way works; and keys reach
+//! the box both when sent to the Claude process and when sent to the app in front. A letter
+//! key goes through the user's input method (pinyin turns it into candidates), so no letter is
+//! ever typed: the line is pasted.
 
 /// The Claude app.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -28,7 +35,6 @@ mod mac {
     use core_foundation::base::{CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
-    use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
     use core_foundation::url::CFURL;
     use core_graphics::event::{CGEvent, CGEventFlags, CGKeyCode};
@@ -182,9 +188,46 @@ mod mac {
         Ok(focused)
     }
 
-    /// How many characters the box holds.
-    fn held(message_box: &CFType) -> Option<i64> {
-        attribute(message_box.as_CFTypeRef(), "AXNumberOfCharacters").and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64())
+    /// The message box of `session`, looked for in what the window holds: it need not have the
+    /// keyboard. None when the window shows another session.
+    fn find_box(element: &CFType, session: &str, depth: usize, seen: &mut usize) -> Option<CFType> {
+        *seen += 1;
+        if depth > 90 || *seen > 40_000 {
+            return None;
+        }
+        let e = element.as_CFTypeRef();
+        if word(e, "AXRole") == "AXTextArea" {
+            return judge("AXTextArea", &word(e, "AXDescription"), &page(element), session).is_ok().then(|| element.clone());
+        }
+        let children = attribute(e, "AXChildren").and_then(|v| v.downcast::<CFArray>())?;
+        // SAFETY: items of a CFArray the element handed us; each is retained here
+        let children: Vec<CFType> = children.iter().map(|c| unsafe { CFType::wrap_under_get_rule(*c as CFTypeRef) }).collect();
+        children.iter().find_map(|c| find_box(c, session, depth + 1, seen))
+    }
+
+    /// The message box of `session` with the keyboard in it. Opening a session leaves the
+    /// keyboard where it was, so when the window shows the session and the keyboard is
+    /// elsewhere, the box is asked to take it (through the accessibility interface: no key, no
+    /// click). The window is given five seconds to show the session.
+    fn take_the_box(pid: i32, session: &str) -> Result<CFType, &'static str> {
+        let start = Instant::now();
+        let mut why = NOT_SHOWN;
+        loop {
+            if let Ok(found) = message_box(pid, session) {
+                return Ok(found);
+            }
+            let window = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedWindow").or_else(|| attribute(app.as_CFTypeRef(), "AXMainWindow")));
+            if let Some(found) = window.and_then(|w| find_box(&w, session, 0, &mut 0)) {
+                why = NOT_IN_THE_BOX;
+                let key = CFString::from_static_string("AXFocused");
+                // SAFETY: a live element, a CFString and a CFBoolean that outlive the call
+                unsafe { AXUIElementSetAttributeValue(found.as_CFTypeRef(), key.as_concrete_TypeRef(), CFBoolean::true_value().as_CFTypeRef()) };
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err(why);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
 
     /// Whether the box holds no words: an empty one holds a line end. What it holds is looked
@@ -193,13 +236,12 @@ mod mac {
         attribute(message_box.as_CFTypeRef(), "AXValue").and_then(|v| v.downcast::<CFString>()).is_some_and(|v| v.to_string().trim().is_empty())
     }
 
-    /// Wait for the pasted line to show in the box, which held `before` characters. A key the
-    /// app did not take leaves the box as it was, and then Return must not follow.
-    fn arrived(pid: i32, session: &str, before: Option<i64>) -> Result<(), String> {
+    /// Wait for the pasted line to show in the box, which was empty. A key the app did not
+    /// take leaves the box as it was, and then Return must not follow.
+    fn arrived(pid: i32, session: &str) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            let now = message_box(pid, session).ok().as_ref().and_then(held);
-            if matches!((before, now), (Some(before), Some(now)) if now > before) {
+            if message_box(pid, session).is_ok_and(|b| !empty(&b)) {
                 return Ok(());
             }
             if start.elapsed() > Duration::from_millis(1500) {
@@ -388,15 +430,13 @@ mod mac {
             Some((id, p)) if id == CLAUDE && p == pid => {}
             _ => return Err("the Claude app is no longer in front".into()),
         }
-        let message_box = message_box(pid, session)?;
-        if !empty(&message_box) {
+        if !empty(&take_the_box(pid, session)?) {
             return Err("the Claude app's message box holds words that were not sent".into());
         }
-        let before = held(&message_box);
         objc2::rc::autoreleasepool(|_| {
             let saved = save();
             put_text(line);
-            let typed = press(pid, session, KEY_V, true).and_then(|_| arrived(pid, session, before)).and_then(|_| press(pid, session, KEY_RETURN, false));
+            let typed = press(pid, session, KEY_V, true).and_then(|_| arrived(pid, session)).and_then(|_| press(pid, session, KEY_RETURN, false));
             std::thread::sleep(Duration::from_millis(400));
             restore(&saved);
             typed
@@ -435,7 +475,10 @@ mod mac {
             let pid: i32 = rows.lines().find(|r| r.trim_end().ends_with("Claude.app/Contents/MacOS/Claude")).and_then(|r| r.split_whitespace().next()).and_then(|p| p.parse().ok()).expect("the Claude app is running");
             let page = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedUIElement")).map(|f| page(&f)).unwrap_or_default();
             let showing = page.rsplit('/').next().unwrap_or_default().to_string();
-            eprintln!("the session the window shows ({:?}): {:?}", showing.get(..14), message_box(pid, &showing).map(|b| (held(&b), empty(&b))));
+            eprintln!("the session the window shows ({:?}): {:?}", showing.get(..14), message_box(pid, &showing).map(|b| empty(&b)));
+            let window = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedWindow")).expect("a window");
+            let mut seen = 0;
+            eprintln!("its box found in the window: {} (looked at {seen})", find_box(&window, &showing, 0, &mut seen).is_some());
             eprintln!("another session: {:?}", message_box(pid, "local_00000000-0000-4000-8000-000000000000").map(|_| ()));
         }
     }
