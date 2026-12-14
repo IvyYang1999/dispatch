@@ -6,7 +6,9 @@
 //! then hands the session its messages with that turn.
 //!
 //! This needs the Accessibility permission on macOS, which the user gives in System Settings.
-//! Only the Claude app is ever typed into, and only right after the user asked for it.
+//! Only the Claude app is ever typed into, and only right after the user asked for it. Nothing
+//! is typed while the screen is locked, while the user is typing, or while the Claude app shows
+//! a dialog or a sheet: the line would land in the wrong place, or mix with theirs.
 
 /// The Claude app.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -15,7 +17,8 @@ pub const CLAUDE: &str = "com.anthropic.claudefordesktop";
 #[cfg(target_os = "macos")]
 mod mac {
     use super::CLAUDE;
-    use core_foundation::base::TCFType;
+    use core_foundation::array::CFArray;
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::string::{CFString, CFStringRef};
@@ -26,11 +29,83 @@ mod mac {
     use std::ffi::{CStr, CString};
     use std::time::{Duration, Instant};
 
+    type AXUIElementRef = *const std::ffi::c_void;
+
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         fn AXIsProcessTrusted() -> bool;
         fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
         static kAXTrustedCheckOptionPrompt: CFStringRef;
+        fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+        fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+        fn CGEventSourceSecondsSinceLastEventType(state: u32, event_type: u32) -> f64;
+    }
+
+    /// `kCGEventSourceStateHIDSystemState` and `kCGEventKeyDown`.
+    const HID_SYSTEM_STATE: u32 = 1;
+    const KEY_DOWN: u32 = 10;
+
+    /// Whether the screen is locked (or the login window is up): nothing can be typed then.
+    fn screen_locked() -> bool {
+        // SAFETY: a dictionary we own (create rule), read and released here
+        unsafe {
+            let d = CGSessionCopyCurrentDictionary();
+            if d.is_null() {
+                return false;
+            }
+            let dict: CFDictionary<CFString, CFType> = CFDictionary::wrap_under_create_rule(d);
+            dict.find(CFString::from_static_string("CGSSessionScreenIsLocked")).and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(false)
+        }
+    }
+
+    /// Wait until no key has been pressed for `quiet`, for at most `max`: the user typing
+    /// somewhere would have their keys land in the Claude app too, or the line in what they type.
+    fn keys_quiet(quiet: Duration, max: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            // SAFETY: a plain query of the event system
+            let since = unsafe { CGEventSourceSecondsSinceLastEventType(HID_SYSTEM_STATE, KEY_DOWN) };
+            if since >= quiet.as_secs_f64() {
+                return true;
+            }
+            if start.elapsed() > max {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// An attribute of an accessibility element, as a CF object we own.
+    fn attribute(element: AXUIElementRef, name: &'static str) -> Option<CFType> {
+        let mut value: CFTypeRef = std::ptr::null();
+        let key = CFString::from_static_string(name);
+        // SAFETY: `element` is a live AXUIElement; a value it hands back follows the create rule
+        let err = unsafe { AXUIElementCopyAttributeValue(element, key.as_concrete_TypeRef(), &mut value) };
+        // SAFETY: a non-null value is a CF object we now own
+        (err == 0 && !value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) })
+    }
+
+    /// Whether the Claude app's front window is a dialog, or has a sheet over it: the line
+    /// would go into that, not into the session.
+    fn dialog_up(pid: i32) -> bool {
+        // SAFETY: an element we own for the app, released when `app` drops
+        let app = unsafe { AXUIElementCreateApplication(pid) };
+        if app.is_null() {
+            return false;
+        }
+        // SAFETY: AXUIElementCreateApplication follows the create rule
+        let app = unsafe { CFType::wrap_under_create_rule(app as CFTypeRef) };
+        let Some(window) = attribute(app.as_CFTypeRef(), "AXFocusedWindow") else { return false };
+        let w = window.as_CFTypeRef();
+        let subrole = attribute(w, "AXSubrole").and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default();
+        let modal = attribute(w, "AXModal").and_then(|v| v.downcast::<CFBoolean>()).map(bool::from).unwrap_or(false);
+        let sheets = attribute(w, "AXSheets").and_then(|v| v.downcast::<CFArray>()).map(|a| a.len() > 0).unwrap_or(false);
+        modal || sheets || matches!(subrole.as_str(), "AXDialog" | "AXSystemDialog")
     }
 
     const KEY_V: CGKeyCode = 9;
@@ -188,6 +263,15 @@ mod mac {
         };
         // the link switches the window to the session: give it a moment to show it
         std::thread::sleep(Duration::from_millis(1500));
+        if screen_locked() {
+            return Err("the screen is locked".into());
+        }
+        if !keys_quiet(Duration::from_millis(700), Duration::from_secs(6)) {
+            return Err("keys were being pressed".into());
+        }
+        if dialog_up(pid) {
+            return Err("the Claude app shows a dialog".into());
+        }
         match front() {
             Some((id, p)) if id == CLAUDE && p == pid => {}
             _ => return Err("the Claude app is no longer in front".into()),

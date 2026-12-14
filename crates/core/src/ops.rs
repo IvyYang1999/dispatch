@@ -633,7 +633,7 @@ pub fn find_sessions(query: &str) -> Vec<(Session, &'static str)> {
         let host_id = s.host.as_ref().map(|h| h.id.as_str());
         !ql.is_empty()
             && (s.name.as_deref().map(|n| n.to_lowercase() == ql).unwrap_or(false)
-                || book.iter().any(|c| c.name.to_lowercase() == ql && c.session_id.eq_ignore_ascii_case(&s.id) && c.host.as_ref().map(|h| h.id.as_str()) == host_id))
+                || book.iter().any(|c| c.name.to_lowercase() == ql && crate::contacts::names(c, &s.id, host_id)))
     };
     let out = discover::matching(&q, pool);
     // where whoever is asking is filed: the same work, on whichever machine, comes first

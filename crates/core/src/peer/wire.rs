@@ -104,6 +104,20 @@ pub enum Request {
     },
     /// Who read one of your sessions, and whom it read, as you noted them (`reads`).
     Reads { session_id: String, limit: usize },
+    /// The messages held here for the user's review. The user may be at another of their
+    /// machines: they see and answer them there (issue #58). Only for a machine the user
+    /// confirmed. A machine that predates this closes the connection.
+    Held,
+    /// One message held here for review, from the user at another of their machines: `info`
+    /// (what the review window shows), `shown` or `closed` (the window there put it in front
+    /// of the user, or the user put it away), or their answer, `send`, `trust` or `decline`,
+    /// with what they saw of it.
+    Review {
+        letter_id: String,
+        action: String,
+        #[serde(default)]
+        seen: Option<crate::review::Seen>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,8 +152,18 @@ pub enum Response {
     Teams { book: serde_json::Value },
     Context { context: serde_json::Value },
     Reads { read_it: Vec<crate::reads::Read>, it_read: Vec<crate::reads::Read> },
+    Held { letters: Vec<HeldCopy> },
+    Review { result: serde_json::Value },
     Ok,
     Error { message: String },
+}
+
+/// A message held for review on the machine that answers `Held`: its id and where its review
+/// stands (`asked`, `shown`, or `closed` when the user put the window away there).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldCopy {
+    pub letter_id: String,
+    pub state: String,
 }
 
 /// The kinds of session added after the first ones, which this build reads: what it names
@@ -319,6 +343,24 @@ pub fn proof_ok(code: &str, handshake_hash: &[u8], proof_hex: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the review window on another machine asks for, and the answer, survive the wire.
+    #[test]
+    fn held_and_review_travel_as_they_were_sent() {
+        let held = serde_json::to_value(Request::Held).unwrap();
+        assert_eq!(held, serde_json::json!({ "type": "held" }));
+        let req = Request::Review { letter_id: "l1".into(), action: "send".into(), seen: Some(crate::review::Seen { digest: "d".into(), whole: true }) };
+        let back: Request = serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
+        let Request::Review { letter_id, action, seen } = back else { panic!("not a review") };
+        assert_eq!((letter_id.as_str(), action.as_str()), ("l1", "send"));
+        assert_eq!(seen.map(|s| (s.digest, s.whole)), Some(("d".to_string(), true)));
+        // a look without what was seen (info, shown, closed)
+        let bare: Request = serde_json::from_value(serde_json::json!({ "type": "review", "letter_id": "l1", "action": "info" })).unwrap();
+        assert!(matches!(bare, Request::Review { seen: None, .. }));
+        let res = Response::Held { letters: vec![HeldCopy { letter_id: "l1".into(), state: "closed".into() }] };
+        let back: Response = serde_json::from_value(serde_json::to_value(&res).unwrap()).unwrap();
+        assert!(matches!(back, Response::Held { letters } if letters == vec![HeldCopy { letter_id: "l1".into(), state: "closed".into() }]));
+    }
     use std::net::TcpListener;
 
     fn keypair() -> snow::Keypair {

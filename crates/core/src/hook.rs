@@ -158,6 +158,8 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
     }
     letters.sort_by(|a, b| a.created.cmp(&b.created));
     let starting = event == "SessionStart";
+    // what was typed: messages Dispatch typed in as this prompt are the session's already
+    let prompt = if event == "UserPromptSubmit" { ev.get("prompt").and_then(|v| v.as_str()) } else { None };
     let process = process();
     let record = ev.get("transcript_path").and_then(|v| v.as_str()).map(str::to_string);
     let mut tail: Option<Option<String>> = None;
@@ -166,6 +168,10 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
     // the ones that count as the user's own request: the footer names them
     let mut word_ids: Vec<String> = vec![];
     for l in letters.iter_mut() {
+        // Dispatch is typing it in as this session's next prompt: not handed over at the start too
+        if starting && being_typed(&store.runs(&l.id)) {
+            continue;
+        }
         // handed over when a process of this session started: taken if a turn shows it was
         let at_start = if starting { None } else { handed_at_start(&store.runs(&l.id)) };
         let taken = at_start.map(|started| {
@@ -178,6 +184,8 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
         // another run of the hook has this one
         let Some(claimed) = claim(&l.path) else { continue };
         l.path = claimed;
+        let typed_in = prompt.is_some_and(|p| p.contains(&crate::send::fence(&crate::model::short_id(&l.id)).0));
+        let taken = if typed_in { Some(Some("typed into this prompt")) } else { taken };
         if let Some(Some(how)) = taken {
             store.set_status(l, READ_BY_HOOK)?;
             store.append_run(&l.id, "hook", "taken", how)?;
@@ -187,15 +195,10 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
             continue;
         }
         n += 1;
-        let id = crate::model::short_id(&l.id);
         if crate::send::users_word(l) {
-            word_ids.push(id.clone());
+            word_ids.push(crate::model::short_id(&l.id));
         }
-        let (open, close) = crate::send::fence(&id);
-        items.push_str(&crate::i18n::fill(
-            t("hook.item"),
-            &[("i", &n.to_string()), ("mark", &crate::send::mark_line(l)), ("from", &crate::send::sender_text(l)), ("created", &crate::store::iso(&l.created)), ("id", &id), ("open", &open), ("body", l.body.trim()), ("close", &close)],
-        ));
+        items.push_str(&item(n, l));
         if starting {
             // unread until a turn shows the session took it
             store.append_run(&l.id, "hook", "handed", &start_detail(process))?;
@@ -210,11 +213,61 @@ fn run_for(store: &Store, input: &str, process: impl FnOnce() -> Option<i32>) ->
     if n == 0 {
         return Ok(quiet);
     }
+    let text = handed(n, &items, &word_ids);
+    Ok(HookOutput { text, to_stderr: event == "Stop", exit_code: if event == "Stop" { 2 } else { 0 } })
+}
+
+/// One message as it is handed to a session: numbered, its sender and time, its body fenced.
+fn item(n: usize, l: &crate::store::Letter) -> String {
+    let id = crate::model::short_id(&l.id);
+    let (open, close) = crate::send::fence(&id);
+    crate::i18n::fill(
+        t("hook.item"),
+        &[("i", &n.to_string()), ("mark", &crate::send::mark_line(l)), ("from", &crate::send::sender_text(l)), ("created", &crate::store::iso(&l.created)), ("id", &id), ("open", &open), ("body", l.body.trim()), ("close", &close)],
+    )
+}
+
+/// The messages handed over, under the header and over the footer that says how to take them.
+fn handed(n: usize, items: &str, word_ids: &[String]) -> String {
     let mut text = t("hook.header").replace("{n}", &n.to_string());
-    text.push_str(&items);
+    text.push_str(items);
     let ids = word_ids.join(", ");
     text.push_str(&crate::i18n::fill(t(if word_ids.is_empty() { "hook.footer" } else { "hook.footer_word" }), &[("ids", &ids), ("cmd", &crate::model::self_cmd())]));
-    Ok(HookOutput { text, to_stderr: event == "Stop", exit_code: if event == "Stop" { 2 } else { 0 } })
+    text
+}
+
+/// The wake run Dispatch writes for a copy before it opens the session to type it in.
+pub const TYPING: &str = "typing";
+
+/// Whether Dispatch is typing this copy into its session as the next prompt, or just did: its
+/// last wake run says so, from the last minute and a half. A wake that failed, or died, leaves
+/// the copy to the hook again.
+fn being_typed(runs: &[crate::store::Run]) -> bool {
+    let Some(r) = runs.iter().rev().find(|r| r.action == "wake") else { return false };
+    let typing = r.result == TYPING || (r.result == "typed" && r.detail == "user");
+    let recent = chrono::DateTime::parse_from_rfc3339(&r.at).map(|at| chrono::Local::now().signed_duration_since(at) < chrono::Duration::seconds(90)).unwrap_or(false);
+    typing && recent
+}
+
+/// What Dispatch types into a Claude app session it wakes for the user: these copies as the
+/// hook hands them over, under a line that says Dispatch typed it. Typed as the session's
+/// prompt they are in that turn already, so the hook hands them over neither with it nor at the
+/// start of the process the app opens for it. None when none of them still waits.
+pub fn typed_text(store: &Store, ids: &[String]) -> Option<String> {
+    let mut letters: Vec<crate::store::Letter> = ids.iter().filter_map(|id| store.find(id).ok().flatten()).filter(|l| l.status == crate::store::UNREAD).collect();
+    if letters.is_empty() {
+        return None;
+    }
+    letters.sort_by(|a, b| a.created.cmp(&b.created));
+    let mut items = String::new();
+    let mut word_ids = vec![];
+    for (i, l) in letters.iter().enumerate() {
+        if crate::send::users_word(l) {
+            word_ids.push(crate::model::short_id(&l.id));
+        }
+        items.push_str(&item(i + 1, l));
+    }
+    Some(format!("{}\n\n{}", t("wake.typed_line"), handed(letters.len(), &items, &word_ids)))
 }
 
 #[cfg(test)]
@@ -269,6 +322,68 @@ mod tests {
         assert_eq!(s.list(Some(sid), true).unwrap().len(), 0);
         assert_eq!(recover_stale(&s, std::time::Duration::ZERO), 1);
         assert_eq!(s.list(Some(sid), true).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Dispatch wakes a Claude app session by typing its messages in as the prompt. They are in
+    /// that turn already: the hook hands them over neither at the start of the process the app
+    /// opens for it nor with the prompt. A message that was not typed in is handed over as ever.
+    #[test]
+    fn messages_typed_in_as_the_prompt_are_not_handed_over_again() {
+        let dir = std::env::temp_dir().join(format!("dispatch-hook-typed-{}", uuid::Uuid::new_v4()));
+        let s = Store::at(dir.clone());
+        let sid = "77777777-8888-4999-aaaa-bbbbbbbbbbbb";
+        let mk = |body: &str| {
+            let mut l = Letter {
+                id: uuid::Uuid::new_v4().to_string(),
+                dispatch_id: uuid::Uuid::new_v4().to_string(),
+                from: "cli".into(),
+                from_name: "cli".into(),
+                to: sid.into(),
+                to_name: "T".into(),
+                urgency: "普通".into(),
+                wake: true,
+                status: UNREAD.into(),
+                created: crate::store::now_text(),
+                deadline: Some("2999-01-01 00:00".into()),
+                to_harness: Some("claude".into()),
+                from_host: None,
+                from_host_name: None,
+                to_host: None,
+                to_host_name: None,
+                from_harness: Some("human".into()),
+                signature: None,
+                review: None,
+                channel: None,
+                body: body.into(),
+                path: String::new(),
+            };
+            s.write_letter(&mut l).unwrap();
+            l
+        };
+        let event = |name: &str, prompt: &str| run_for(&s, &json!({ "session_id": sid, "hook_event_name": name, "prompt": prompt }).to_string(), || None).unwrap();
+        let status = |l: &Letter| s.find(&l.id).unwrap().unwrap().status;
+        let a = mk("first body");
+        let b = mk("second body");
+        let typed = typed_text(&s, &[a.id.clone()]).unwrap();
+        assert!(typed.contains("first body") && !typed.contains("second body"), "{typed}");
+        s.append_run(&a.id, "wake", TYPING, "user").unwrap();
+        // the app opens a process for the session: only the one not being typed is printed
+        let out = event("SessionStart", "");
+        assert!(out.text.contains("second body") && !out.text.contains("first body"), "{}", out.text);
+        // the typed prompt arrives: the typed one is taken, the other handed with it
+        let out = event("UserPromptSubmit", &typed);
+        assert!(!out.text.contains("first body"), "{}", out.text);
+        assert!(out.text.contains("second body"), "{}", out.text);
+        assert_eq!(status(&a), READ_BY_HOOK);
+        assert_eq!(status(&b), READ_BY_HOOK);
+        assert!(s.runs(&a.id).iter().any(|r| r.action == "hook" && r.result == "taken"));
+        assert!(typed_text(&s, &[a.id.clone()]).is_none(), "nothing left to type");
+        // a wake that failed leaves the copy to the hook at the next start
+        let c = mk("third body");
+        s.append_run(&c.id, "wake", TYPING, "user").unwrap();
+        s.append_run(&c.id, "wake", "typed", "failed: the screen is locked").unwrap();
+        assert!(event("SessionStart", "").text.contains("third body"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

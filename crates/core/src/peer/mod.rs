@@ -810,6 +810,54 @@ pub fn reads(host: &Host, session_id: &str, limit: usize) -> Result<(Vec<crate::
     }
 }
 
+/// A message held for review on another of the user's machines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldThere {
+    pub peer_id: String,
+    pub peer_name: String,
+    pub letter_id: String,
+    /// `asked`, `shown`, or `closed` when the user put the window away there.
+    pub state: String,
+}
+
+/// Machines that did not know `Held` (an older Dispatch): not asked again for a while.
+static NO_HELD: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const ASK_OLDER_AGAIN: Duration = Duration::from_secs(10 * 60);
+
+/// What is held for the user's review on the paired machines they confirmed, from each that
+/// answers: the user sees and answers it on the machine they are at (issue #58).
+pub fn held_elsewhere() -> Vec<HeldThere> {
+    let Ok(list) = peers() else { return vec![] };
+    let mut out = vec![];
+    for p in current(list).into_iter().filter(|p| p.verified) {
+        if NO_HELD.lock().unwrap().get(&p.id).is_some_and(|at| at.elapsed() < ASK_OLDER_AGAIN) {
+            continue;
+        }
+        match ask(&p, &Request::Held) {
+            Ok(Response::Held { letters }) => {
+                out.extend(letters.into_iter().map(|h| HeldThere { peer_id: p.id.clone(), peer_name: p.name.clone(), letter_id: h.letter_id, state: h.state }));
+            }
+            // an older Dispatch closes on a request it does not know
+            Err(PeerError::Protocol(_)) => {
+                NO_HELD.lock().unwrap().insert(p.id.clone(), Instant::now());
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The user's answer to a message held on a paired machine, or the window's news about it
+/// (`wire::Request::Review`): what that machine says back.
+pub fn review_there(peer_id: &str, letter_id: &str, action: &str, seen: Option<&crate::review::Seen>) -> Result<Value, PeerError> {
+    let Some(p) = peers().map_err(|e| PeerError::Refused(format!("{e:#}")))?.into_iter().find(|p| p.id == peer_id) else { return Err(PeerError::Refused("not paired with that machine".into())) };
+    match ask(&p, &Request::Review { letter_id: letter_id.to_string(), action: action.to_string(), seen: seen.cloned() })? {
+        Response::Review { result } => Ok(result),
+        Response::Error { message } => Err(PeerError::Refused(message)),
+        _ => Err(PeerError::Protocol("unexpected answer".into())),
+    }
+}
+
 /// Withdraw a copy on a peer, best effort.
 pub fn cancel(host: &Host, letter_id: &str) {
     if let Some(p) = peers().ok().into_iter().flatten().find(|p| p.id == host.id) {

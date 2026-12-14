@@ -77,6 +77,20 @@ pub fn resolve(query: &str) -> Result<Session> {
 }
 
 pub fn resolve_how(query: &str) -> Result<(Session, Match)> {
+    resolve_where(query).map(|(s, m)| (bot_here_instead(s, &discover::local()), m))
+}
+
+/// A Grok bot named on another machine, when this machine lists the same bot: the bot here.
+/// It is one bot in the cloud, so the message reaches it the same way, without waiting on the
+/// other machine; and what the user decided about it holds however it was named.
+pub fn bot_here_instead(s: Session, here: &[Session]) -> Session {
+    if s.harness != Harness::Grok || s.host.is_none() {
+        return s;
+    }
+    here.iter().find(|x| x.harness == Harness::Grok && x.host.is_none() && x.id.eq_ignore_ascii_case(&s.id)).cloned().unwrap_or(s)
+}
+
+fn resolve_where(query: &str) -> Result<(Session, Match)> {
     let (host, q) = match peer::split_address(query.trim())? {
         Some((p, rest)) => (Some(p), rest),
         None => (None, query.trim().to_string()),
@@ -140,8 +154,7 @@ fn pick(q: &str, all: &[Session]) -> Result<Option<(Session, Match)>> {
     let book = crate::contacts::list();
     let named = |s: &Session| {
         let host_id = s.host.as_ref().map(|h| h.id.as_str());
-        s.name.as_deref().map(|n| n.eq_ignore_ascii_case(q)).unwrap_or(false)
-            || book.iter().any(|c| c.name.eq_ignore_ascii_case(q) && c.session_id.eq_ignore_ascii_case(&s.id) && c.host.as_ref().map(|h| h.id.as_str()) == host_id)
+        s.name.as_deref().map(|n| n.eq_ignore_ascii_case(q)).unwrap_or(false) || book.iter().any(|c| c.name.eq_ignore_ascii_case(q) && crate::contacts::names(c, &s.id, host_id))
     };
     let exact: Vec<&Session> = all.iter().filter(|s| named(s)).collect();
     if exact.len() == 1 {
@@ -831,6 +844,18 @@ pub fn redeliver(store: &Store, letter: &mut Letter) -> Result<Report> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_named_on_another_machine_is_reached_here_when_listed_here() {
+        let mk = |id: &str, harness: Harness, host: Option<&str>| Session { harness, id: id.into(), short_id: crate::model::short_id(id), name: None, cwd: None, title: None, last_active: 0, running: false, desktop: false, host_session_id: None, status: None, transcript: None, host: host.map(|h| Host { id: h.into(), name: "Mini".into() }), project: None, app_name: None };
+        let bot = "b0b0b0b0-1111-4222-8333-444455556666";
+        let here = vec![mk(bot, Harness::Grok, None), mk("c0c0c0c0-1111-4222-8333-444455556666", Harness::Codex, None)];
+        assert!(bot_here_instead(mk(bot, Harness::Grok, Some("peer-1")), &here).host.is_none(), "the bot here");
+        assert!(bot_here_instead(mk(bot, Harness::Grok, Some("peer-1")), &[]).host.is_some(), "not listed here: as named");
+        let other = "d0d0d0d0-1111-4222-8333-444455556666";
+        assert!(bot_here_instead(mk(other, Harness::Grok, Some("peer-1")), &here).host.is_some(), "another bot: as named");
+        assert!(bot_here_instead(mk("c0c0c0c0-1111-4222-8333-444455556666", Harness::Codex, Some("peer-1")), &here).host.is_some(), "only bots");
+    }
 
     /// A message's text cannot pass for Dispatch: whatever it holds stays between the two lines
     /// with its own id, and the sender's name stays on one line.

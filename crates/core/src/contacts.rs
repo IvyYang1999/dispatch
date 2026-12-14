@@ -130,9 +130,19 @@ pub fn find(name: &str) -> Option<Contact> {
     list().into_iter().find(|c| c.name.eq_ignore_ascii_case(q))
 }
 
-/// The contact for a session, on this machine (`host` None) or on a peer.
+/// Whether a contact names this session, on this machine (`host` None) or on a peer. A Grok
+/// bot is one bot in the cloud, listed by the same id on every machine signed in to Grok Bot:
+/// a name given to it as seen from one machine names it from every other.
+pub fn names(c: &Contact, session_id: &str, host: Option<&str>) -> bool {
+    c.session_id.eq_ignore_ascii_case(session_id) && (c.host.as_ref().map(|h| h.id.as_str()) == host || c.harness == Harness::Grok)
+}
+
+/// The contact for a session, on this machine (`host` None) or on a peer: the one given on that
+/// machine first, else (for a Grok bot) one given as seen from another.
 pub fn for_session(session_id: &str, host: Option<&str>) -> Option<Contact> {
-    list().into_iter().find(|c| c.session_id.eq_ignore_ascii_case(session_id) && c.host.as_ref().map(|h| h.id.as_str()) == host)
+    let all = list();
+    let exact = all.iter().position(|c| c.session_id.eq_ignore_ascii_case(session_id) && c.host.as_ref().map(|h| h.id.as_str()) == host);
+    exact.or_else(|| all.iter().position(|c| names(c, session_id, host))).map(|i| all[i].clone())
 }
 
 /// Name a session. A contact of that name is replaced, and so is an older name of the same
@@ -255,6 +265,30 @@ mod tests {
 
     fn session(id: &str, name: Option<&str>) -> Session {
         Session { harness: Harness::Codex, id: id.into(), short_id: short_id(id), name: name.map(str::to_string), cwd: Some("/w/dispatch".into()), title: None, last_active: 5, running: true, desktop: false, host_session_id: None, status: None, transcript: None, host: None, project: None, app_name: None }
+    }
+
+    #[test]
+    fn a_grok_bot_keeps_its_name_from_every_machine() {
+        let dir = std::env::temp_dir().join(format!("dispatch-contacts-bot-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let bot = "33333333-aaaa-4bbb-8ccc-dddddddddddd";
+        let codex = "44444444-aaaa-4bbb-8ccc-dddddddddddd";
+        let other = Some(Host { id: "peer-1".into(), name: "Mini".into() });
+        let mut b = session(bot, None);
+        b.harness = Harness::Grok;
+        b.host = other.clone();
+        set("tester", &b, "app", None, false).unwrap();
+        // named as seen from the other machine, found as seen from here
+        assert_eq!(for_session(bot, None).map(|c| c.name), Some("tester".into()));
+        assert_eq!(for_session(bot, Some("peer-1")).map(|c| c.name), Some("tester".into()));
+        // a Codex thread over there is that machine's alone
+        let mut c = session(codex, None);
+        c.host = other;
+        set("worker", &c, "app", None, false).unwrap();
+        assert_eq!(for_session(codex, Some("peer-1")).map(|c| c.name), Some("worker".into()));
+        assert!(for_session(codex, None).is_none());
+        crate::store::set_thread_root(None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

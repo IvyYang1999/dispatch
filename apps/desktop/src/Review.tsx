@@ -281,6 +281,7 @@ export function Review() {
               </div>
             </div>
           </div>
+          {info.machine && <div className="review__first">{t('review.onMachine', { machine: plain(info.machine) })}</div>}
           {info.task && <div className="review__first">{t('review.taskRun', { name: plain(info.task.name) })}</div>}
           {info.first_time && !info.task && <div className="review__first">{t('review.firstTime')}</div>}
 

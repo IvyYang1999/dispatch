@@ -184,6 +184,24 @@ pub(crate) fn handle(conn: &Conn, req: Request) -> Response {
                     let (read_it, it_read) = crate::reads::of(&session_id, None, limit.min(100));
                     Response::Reads { read_it, it_read }
                 }
+                // what waits for the user's review here is theirs to see and answer from a
+                // machine they confirmed, no other
+                Request::Held => {
+                    if !peer.verified {
+                        return Response::Error { message: "this pairing is not confirmed yet".into() };
+                    }
+                    let letters = crate::review::held_here(&store).into_iter().map(|(letter_id, state)| wire::HeldCopy { letter_id, state }).collect();
+                    Response::Held { letters }
+                }
+                Request::Review { letter_id, action, seen } => {
+                    if !peer.verified {
+                        return Response::Error { message: "this pairing is not confirmed yet".into() };
+                    }
+                    match crate::review::answer_from(&store, &letter_id, &action, seen.as_ref(), &peer.name) {
+                        Ok(result) => Response::Review { result },
+                        Err(e) => Response::Error { message: format!("{e:#}") },
+                    }
+                }
                 Request::Projects { book } => {
                     // how the user files sessions is theirs to change from a machine they confirmed, no other
                     if !peer.verified {

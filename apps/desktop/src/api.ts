@@ -348,6 +348,8 @@ export interface ReviewInfo {
   first_time: boolean
   /** The sender is a run of this scheduled task: "don't ask again" is kept for the task. */
   task?: { id: string; name: string } | null
+  /** The machine it is held on, when that is another one: the answer is carried out there. */
+  machine?: string | null
   mode: 'off' | 'new' | 'all'
   queued: number
 }

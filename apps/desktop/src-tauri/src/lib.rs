@@ -51,6 +51,30 @@ struct Reviews {
     /// What the review window last listed: what the user has in front of them when they close
     /// it. A copy held after that was never on screen, so closing the window does not put it away.
     listed: Mutex<Vec<String>>,
+    /// What is held for review on the user's other machines, as they last said (issue #58).
+    elsewhere: Mutex<Vec<peer::HeldThere>>,
+}
+
+/// How a copy held on another machine is listed in the review window: `machine-id/letter-id`.
+fn there_id(h: &peer::HeldThere) -> String {
+    format!("{}/{}", h.peer_id, h.letter_id)
+}
+
+fn held_there(app: &AppHandle) -> Vec<peer::HeldThere> {
+    app.state::<Reviews>().elsewhere.lock().map(|e| e.clone()).unwrap_or_default()
+}
+
+/// The copy on another machine a review-window id names.
+fn there_of(app: &AppHandle, id: &str) -> Option<peer::HeldThere> {
+    id.contains('/').then(|| held_there(app).into_iter().find(|h| there_id(h) == id)).flatten()
+}
+
+/// What the review window lists: what is held here, then what is held on the user's other
+/// machines, so they see it on the machine they are at.
+fn all_held(app: &AppHandle, store: &Store) -> Vec<String> {
+    let mut list = review::queued(store);
+    list.extend(held_there(app).iter().map(there_id));
+    list
 }
 
 /// The message the newest notification was about, until the user is back in the app. macOS
@@ -204,6 +228,18 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     .await?;
     let typing = !waits.is_empty() && claude_mode() == "type";
     let can_type = typing && nudge::trusted(false);
+    if can_type {
+        // typed in as the prompt: not handed over at the start of the process the link opens too
+        let ids = waits.clone();
+        blocking(move || {
+            let store = Store::open();
+            for l in &ids {
+                let _ = store.append_run(l, "wake", hook::TYPING, "user");
+            }
+            Ok(())
+        })
+        .await?;
+    }
     let mut v = open_session(id.clone()).await?;
     // opened by the user now: no longer one the app could not open
     if let Ok(mut f) = app.state::<Waits>().failed.lock() {
@@ -240,8 +276,8 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     Ok(v)
 }
 
-/// Wake a Claude app session the user just opened: type the line in it (`nudge`), then
-/// watch for the session to take these copies. When it has not within 40 seconds, its senders
+/// Wake a Claude app session the user just opened: type its messages in as the prompt
+/// (`nudge`, `hook::typed_text`), then watch for the session to take these copies. When it has not within 40 seconds, its senders
 /// are told the user opened it, and the user is told to type in it.
 fn start_waking(app: &AppHandle, id: &str, name: &str, typed: Vec<String>) {
     let key = id.to_lowercase();
@@ -250,8 +286,11 @@ fn start_waking(app: &AppHandle, id: &str, name: &str, typed: Vec<String>) {
     }
     let (app, id, name) = (app.clone(), id.to_string(), name.to_string());
     std::thread::spawn(move || {
-        let result = nudge::type_line(&t("wake.typed_line"));
         let store = Store::open();
+        let result = match hook::typed_text(&store, &typed) {
+            Some(text) => nudge::type_line(&text),
+            None => Ok(()),
+        };
         let detail = match &result {
             Ok(()) => "user".to_string(),
             Err(e) => format!("failed: {e}"),
@@ -723,7 +762,8 @@ async fn contact_remove(name: String) -> Result<Value, String> {
 /// The copies held for review, oldest first.
 #[tauri::command]
 async fn review_list(app: AppHandle) -> Result<Vec<String>, String> {
-    let list = blocking(|| Ok(review::queued(&Store::open()))).await?;
+    let a = app.clone();
+    let list = blocking(move || Ok(all_held(&a, &Store::open()))).await?;
     if let Ok(mut l) = app.state::<Reviews>().listed.lock() {
         *l = list.clone();
     }
@@ -741,6 +781,19 @@ fn review_visible(app: &AppHandle) -> bool {
 #[tauri::command]
 async fn review_info(app: AppHandle, id: String) -> Result<Value, String> {
     let visible = review_visible(&app);
+    if let Some(h) = there_of(&app, &id) {
+        // held on another machine: that machine says what it is, and hears it is on screen
+        return blocking(move || {
+            let mut v = peer::review_there(&h.peer_id, &h.letter_id, if visible { "shown" } else { "info" }, None).map_err(|e| e.to_string())?;
+            v["letter_id"] = json!(id);
+            v["machine"] = json!(h.peer_name);
+            Ok(v)
+        })
+        .await;
+    }
+    if id.contains('/') {
+        return Err(t("review.gone_there").to_string());
+    }
     blocking(move || {
         let store = Store::open();
         if visible {
@@ -755,6 +808,19 @@ async fn review_info(app: AppHandle, id: String) -> Result<Value, String> {
 /// on) or decline.
 #[tauri::command]
 async fn review_decide(app: AppHandle, id: String, decision: String, seen: review::Seen) -> Result<Value, String> {
+    if let Some(h) = there_of(&app, &id) {
+        // carried out on the machine that holds it
+        let r = blocking(move || peer::review_there(&h.peer_id, &h.letter_id, &decision, Some(&seen)).map_err(|e| e.to_string())).await;
+        // answered, or gone there meanwhile: off the list until that machine says otherwise
+        if let Ok(mut e) = app.state::<Reviews>().elsewhere.lock() {
+            e.retain(|x| there_id(x) != id);
+        }
+        let _ = app.emit("review:changed", ());
+        return r;
+    }
+    if id.contains('/') {
+        return Err(t("review.gone_there").to_string());
+    }
     let r = blocking(move || review::decide(&Store::open(), &id, &decision, &seen).map_err(err)).await;
     forget_feed(&app);
     let _ = app.emit("dispatch:changed", ());
@@ -766,7 +832,8 @@ async fn review_decide(app: AppHandle, id: String, decision: String, seen: revie
 /// that the user closed it. A copy held in the meantime is shown instead (issue #57).
 #[tauri::command]
 async fn review_close(app: AppHandle) -> Result<(), String> {
-    let held = blocking(|| Ok(review::queued(&Store::open()))).await?;
+    let a = app.clone();
+    let held = blocking(move || Ok(all_held(&a, &Store::open()))).await?;
     let waiting = app.state::<Reviews>().dismissed.lock().map(|d| held.iter().any(|id| !d.contains(id))).unwrap_or(false);
     if waiting {
         let _ = app.emit("review:changed", ());
@@ -787,8 +854,17 @@ fn put_away(app: &AppHandle, held: Vec<String>) {
         return;
     }
     let store = Store::open();
-    for id in &held {
+    let there: Vec<peer::HeldThere> = held.iter().filter_map(|id| there_of(app, id)).collect();
+    for id in held.iter().filter(|id| !id.contains('/')) {
         let _ = review::mark_closed(&store, id);
+    }
+    // its machine tells its sender, over the network: not on the window's thread
+    if !there.is_empty() {
+        std::thread::spawn(move || {
+            for h in there {
+                let _ = peer::review_there(&h.peer_id, &h.letter_id, "closed", None);
+            }
+        });
     }
     if let Ok(mut d) = app.state::<Reviews>().dismissed.lock() {
         d.extend(held);
@@ -2059,7 +2135,9 @@ fn start_review_watcher(app: AppHandle) {
             loop {
                 let store = Store::open();
                 review::touch_app(&store);
-                let held = review::queued(&store);
+                let held = all_held(&app, &store);
+                // one the user put away on the machine that holds it does not come up here on its own
+                let away: HashSet<String> = held_there(&app).iter().filter(|h| h.state == "closed").map(there_id).collect();
                 if held != last {
                     let _ = app.emit("review:changed", ());
                     // forget what was put away once it is decided, withdrawn or expired
@@ -2067,7 +2145,7 @@ fn start_review_watcher(app: AppHandle) {
                         d.retain(|id| held.contains(id));
                     }
                 }
-                let fresh = app.state::<Reviews>().dismissed.lock().map(|d| held.iter().any(|id| !d.contains(id))).unwrap_or(true);
+                let fresh = app.state::<Reviews>().dismissed.lock().map(|d| held.iter().any(|id| !d.contains(id) && !away.contains(id))).unwrap_or(true);
                 let visible = app.get_webview_window(REVIEW_WINDOW).map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
                 if fresh && !visible {
                     show_review(&app, false);
@@ -2077,6 +2155,21 @@ fn start_review_watcher(app: AppHandle) {
             }
         })
         .expect("spawn the review watcher");
+}
+
+/// Every 30 seconds: ask the user's other machines what is held there for their review, so the
+/// review window comes up on the machine they are at (issue #58).
+fn start_held_elsewhere_watcher(app: AppHandle) {
+    std::thread::Builder::new()
+        .name("dispatch-held-elsewhere".into())
+        .spawn(move || loop {
+            let found = peer::held_elsewhere();
+            if let Ok(mut e) = app.state::<Reviews>().elsewhere.lock() {
+                *e = found;
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        })
+        .expect("spawn the held-elsewhere watcher");
 }
 
 /// The menu bar menu: the counts, the recent dispatches (each opens the app on that one),
@@ -2242,6 +2335,7 @@ pub fn run() {
             start_listener();
             start_watcher(app.handle().clone());
             start_review_watcher(app.handle().clone());
+            start_held_elsewhere_watcher(app.handle().clone());
             start_wake_watcher(app.handle().clone());
             start_update_watcher(app.handle().clone());
             Ok(())
@@ -2265,7 +2359,7 @@ pub fn run() {
                 // only what the window listed: a copy held since was never in front of the user
                 if window.label() == REVIEW_WINDOW {
                     let listed = window.app_handle().state::<Reviews>().listed.lock().map(|l| l.clone()).unwrap_or_default();
-                    let held: Vec<String> = review::queued(&Store::open()).into_iter().filter(|id| listed.contains(id)).collect();
+                    let held: Vec<String> = all_held(window.app_handle(), &Store::open()).into_iter().filter(|id| listed.contains(id)).collect();
                     put_away(window.app_handle(), held);
                 }
                 // closing the reminder is Later

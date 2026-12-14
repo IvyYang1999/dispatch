@@ -177,6 +177,21 @@ pub fn trusted(store: &Store, from: &str, to: &str, to_host: Option<&str>) -> bo
     book(store).trusted.iter().any(|p| same(&p.from, from) && same(&p.to, to) && p.to_host.as_deref() == to_host)
 }
 
+/// Whether the user let `from` write to a Grok bot without asking, however the bot was reached:
+/// it is one bot in the cloud, listed by the same id on every machine signed in to Grok Bot.
+fn trusted_bot(store: &Store, from: &str, bot: &str) -> bool {
+    book(store).trusted.iter().any(|p| same(&p.from, from) && same(&p.to, bot))
+}
+
+/// The machine a pair names its recipient by: none for a Grok bot (`trusted_bot`).
+fn pair_host<'a>(to_harness: Option<&str>, to_host: Option<&'a str>) -> Option<&'a str> {
+    if to_harness.is_some_and(|h| h.eq_ignore_ascii_case("grok")) {
+        None
+    } else {
+        to_host
+    }
+}
+
 fn trust(store: &Store, from: &str, to: &str, to_host: Option<&str>) -> Result<()> {
     if trusted(store, from, to, to_host) {
         return Ok(());
@@ -217,9 +232,13 @@ pub fn sender_key(from: &str) -> String {
 }
 
 /// Whether the user let this sender, or the scheduled task it is a run of, write to this
-/// recipient without asking.
-fn trusted_sender(store: &Store, from: &str, to: &str, to_host: Option<&str>) -> bool {
-    trusted(store, from, to, to_host) || trusted(store, &sender_key(from), to, to_host)
+/// recipient without asking; to a Grok bot, however the bot was reached.
+fn trusted_sender(store: &Store, from: &str, to: &str, to_host: Option<&str>, to_harness: Option<&str>) -> bool {
+    let key = sender_key(from);
+    if to_harness.is_some_and(|h| h.eq_ignore_ascii_case("grok")) {
+        return trusted_bot(store, from, to) || trusted_bot(store, &key, to);
+    }
+    trusted(store, from, to, to_host) || trusted(store, &key, to, to_host)
 }
 
 /// The user let this sender write to this recipient without asking each time: for this pair
@@ -228,7 +247,7 @@ fn trusted_sender(store: &Store, from: &str, to: &str, to_host: Option<&str>) ->
 /// (`teams::Rules::skip_review`).
 fn standing(store: &Store, from: &str, to: &Session) -> bool {
     let host = to.host.as_ref().map(|h| h.id.as_str());
-    trusted_sender(store, from, &to.id, host) || crate::teams::load().writes_unseen(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
+    trusted_sender(store, from, &to.id, host, Some(send::harness_code(to.harness))) || crate::teams::load().writes_unseen(&crate::teams::member_key(None, from), &crate::teams::member_key(host, &to.id))
 }
 
 /// Whether a message from `from` to `to` waits for the user. Not when the user sent it from
@@ -262,7 +281,7 @@ pub fn skipped(store: &Store, from: &str, to: &Session) -> Option<store::Mark> {
 /// What the review window had on screen when the user decided: the digest of the text it was
 /// given (`info` hands it out), and whether all of that text was visible (a long message is
 /// folded until the user opens it).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Seen {
     pub digest: String,
     #[serde(default)]
@@ -339,6 +358,11 @@ pub fn mark_closed(store: &Store, letter_id: &str) -> Result<()> {
 /// carries that fact with it (`store::Mark`). A text that changed since the window read it is
 /// not sent: it stays held, and the window shows it again.
 pub fn decide(store: &Store, letter_id: &str, decision: &str, seen: &Seen) -> Result<Value> {
+    decide_by(store, letter_id, decision, seen, "by the user")
+}
+
+/// `decide`, with who decided as the run log says it.
+fn decide_by(store: &Store, letter_id: &str, decision: &str, seen: &Seen, by: &str) -> Result<Value> {
     let mut l = store.find(letter_id)?.filter(|l| l.id == letter_id).ok_or_else(|| anyhow!("no message {letter_id}"))?;
     if l.status != store::REVIEW {
         dequeue(store, letter_id);
@@ -351,7 +375,7 @@ pub fn decide(store: &Store, letter_id: &str, decision: &str, seen: &Seen) -> Re
     match decision {
         "decline" => {
             store.set_status(&mut l, store::CANCELLED)?;
-            store.append_run(&l.id, "review", "declined", "by the user")?;
+            store.append_run(&l.id, "review", "declined", by)?;
             Ok(json!({ "letter_id": l.id, "decision": "declined", "text": t("review.declined_text") }))
         }
         "send" | "trust" => {
@@ -359,13 +383,13 @@ pub fn decide(store: &Store, letter_id: &str, decision: &str, seen: &Seen) -> Re
             let trusting = decision == "trust" && send::recognized_sender(&l.from);
             if trusting {
                 // a scheduled task's run is let through as the task: its next run is a new session
-                trust(store, &sender_key(&l.from), &l.to, l.to_host.as_deref())?;
+                trust(store, &sender_key(&l.from), &l.to, pair_host(l.to_harness.as_deref(), l.to_host.as_deref()))?;
             }
             // before it can leave: what the user saw of this very text, and when
             let mark = store::Mark { state: if seen.whole { store::MARK_FULL } else { store::MARK_PART }.into(), at: Some(store::now_text()), digest: Some(seen.digest.clone()), signature: None };
             store.set_mark(&mut l, mark)?;
             store.set_status(&mut l, store::UNREAD)?;
-            store.append_run(&l.id, "review", if trusting { "trusted" } else { "approved" }, "by the user")?;
+            store.append_run(&l.id, "review", if trusting { "trusted" } else { "approved" }, by)?;
             // the wait for delivery starts now, not when the agent asked
             let fresh = store::deadline_text(&store::now_text(), store::default_wait(&l.urgency));
             store.set_deadline(&mut l, &fresh)?;
@@ -377,6 +401,44 @@ pub fn decide(store: &Store, letter_id: &str, decision: &str, seen: &Seen) -> Re
             Ok(json!({ "letter_id": l.id, "decision": if trusting { "trusted" } else { "approved" }, "route": rep.route, "detail": rep.detail, "text": rep.detail, "plain": after }))
         }
         other => Err(anyhow!("a review is decided with send, trust or decline, not \"{other}\"")),
+    }
+}
+
+/// The copies held here for review, oldest first, each with where its review stands: what the
+/// user's other machines are told (`peer::Request::Held`), so the user sees them where they are.
+pub fn held_here(store: &Store) -> Vec<(String, String)> {
+    queued(store).into_iter().map(|id| {
+        let state = state(&store.runs(&id)).map(|(s, _)| s).unwrap_or_else(|| "asked".into());
+        (id, state)
+    }).collect()
+}
+
+/// The user at another of their machines (`machine`) on a copy held here: `info` (what the
+/// window there shows), `shown` or `closed` (it came up in front of them, or they put it away),
+/// or their answer, `send`, `trust` or `decline`, with what they saw. Only for copies held here.
+pub fn answer_from(store: &Store, letter_id: &str, action: &str, seen: Option<&Seen>, machine: &str) -> Result<Value> {
+    if !queued(store).iter().any(|id| id == letter_id) {
+        let status = store.find(letter_id)?.filter(|l| l.id == letter_id).map(|l| l.status);
+        return Err(anyhow!("{}", match status {
+            Some(s) => t("review.not_waiting").replace("{status}", crate::i18n::status_label(&s)),
+            None => format!("no message {letter_id}"),
+        }));
+    }
+    match action {
+        "info" => info(store, letter_id),
+        "shown" => {
+            mark_shown(store, letter_id)?;
+            info(store, letter_id)
+        }
+        "closed" => {
+            mark_closed(store, letter_id)?;
+            Ok(json!({}))
+        }
+        "send" | "trust" | "decline" => {
+            let seen = seen.cloned().unwrap_or(Seen { digest: String::new(), whole: false });
+            decide_by(store, letter_id, action, &seen, &format!("by the user, on {machine}"))
+        }
+        other => Err(anyhow!("no review action \"{other}\"")),
     }
 }
 
@@ -477,7 +539,7 @@ pub fn info(store: &Store, letter_id: &str) -> Result<Value> {
         "transcript_available": readable,
         "review": summary(store, &runs),
         "task": task.map(|r| json!({ "id": r.task, "name": r.title.unwrap_or_else(|| r.task.clone()) })),
-        "first_time": !trusted_sender(store, &l.from, &l.to, l.to_host.as_deref()),
+        "first_time": !trusted_sender(store, &l.from, &l.to, l.to_host.as_deref(), l.to_harness.as_deref()),
         "mode": mode(),
         "queued": queued(store).len(),
     }))
@@ -923,6 +985,65 @@ mod tests {
         let person = session("app", Harness::Human, None);
         assert!(!needed(&store, "app", &to), "the user wrote it in the app");
         assert!(!needed(&store, agent, &person), "a reply to the person lands in the feed");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The user at another of their machines sees what is held here and answers it: the answer
+    /// is carried out here, as if given here, and the log says where it came from.
+    #[test]
+    fn a_held_copy_is_answered_from_another_machine() {
+        let dir = std::env::temp_dir().join(format!("dispatch-review-there-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let store = Store::open();
+        touch_app(&store);
+        let a = "aaaaaaaa-1111-4222-8333-444455556666";
+        let to = session("dddddddd-1111-4222-8333-444455556666", Harness::Codex, Some("peer-1"));
+        let send_to = |text: &str| send::send(&store, send::Request { to: to.clone(), from: a.into(), from_name: "A".into(), text: text.into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review: true, quiet: false, channel: None }).unwrap();
+        let one = send_to("first");
+        let two = send_to("second");
+        assert_eq!(held_here(&store).iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), vec![one.letter_id.clone(), two.letter_id.clone()]);
+        // the window over there shows it, and the sender hears it is in front of the user
+        let v = answer_from(&store, &one.letter_id, "shown", None, "Laptop").unwrap();
+        assert_eq!(v["letter_id"], one.letter_id.as_str());
+        assert_eq!(held_here(&store)[0].1, "shown");
+        // text that changed since is not sent on an old look
+        assert!(answer_from(&store, &one.letter_id, "send", Some(&Seen { digest: "stale".into(), whole: true }), "Laptop").is_err());
+        answer_from(&store, &two.letter_id, "decline", None, "Laptop").unwrap();
+        assert_eq!(store.find(&two.letter_id).unwrap().unwrap().status, store::CANCELLED);
+        assert!(store.runs(&two.letter_id).iter().any(|r| r.action == "review" && r.result == "declined" && r.detail == "by the user, on Laptop"));
+        // decided: nothing more to answer, and it is no longer listed
+        assert!(answer_from(&store, &two.letter_id, "info", None, "Laptop").is_err());
+        assert_eq!(held_here(&store).len(), 1);
+        answer_from(&store, &one.letter_id, "closed", None, "Laptop").unwrap();
+        assert_eq!(held_here(&store)[0].1, "closed");
+        crate::store::set_thread_root(None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A Grok bot is one bot in the cloud, listed by the same id on every machine signed in to
+    /// Grok Bot: a pair let through to it as reached from one machine holds when it is reached
+    /// from here, and the other way round; a Codex thread over there stays that machine's.
+    #[test]
+    fn a_pair_let_through_to_a_grok_bot_holds_however_it_is_reached() {
+        let dir = std::env::temp_dir().join(format!("dispatch-review-bot-{}", uuid::Uuid::new_v4()));
+        crate::store::set_thread_root(Some(dir.clone()));
+        let store = Store::open();
+        touch_app(&store);
+        let a = "aaaaaaaa-1111-4222-8333-444455556666";
+        let bot = "b0b0b0b0-1111-4222-8333-444455556666";
+        let codex = "c0c0c0c0-1111-4222-8333-444455556666";
+        let send_to = |to: Session| send::send(&store, send::Request { to, from: a.into(), from_name: "A".into(), text: "hello".into(), urgency: "普通".into(), dispatch_id: None, wait: false, allow_resume: false, deadline: None, review: true, quiet: false, channel: None }).unwrap();
+        // let through to the bot as reached on the other machine
+        let held = send_to(session(bot, Harness::Grok, Some("peer-1")));
+        assert_eq!(held.route, "review");
+        decide(&store, &held.letter_id, "trust", &seen(&store, &held.letter_id, true)).unwrap();
+        assert!(!needed(&store, a, &session(bot, Harness::Grok, None)), "the same bot reached from here");
+        assert!(!needed(&store, a, &session(bot, Harness::Grok, Some("peer-2"))), "or from a third machine");
+        // a pair kept with a machine before this change still holds
+        trust(&store, a, codex, Some("peer-1")).unwrap();
+        assert!(!needed(&store, a, &session(codex, Harness::Codex, Some("peer-1"))));
+        assert!(needed(&store, a, &session(codex, Harness::Codex, None)), "a Codex thread is that machine's alone");
+        crate::store::set_thread_root(None);
         let _ = fs::remove_dir_all(dir);
     }
 
