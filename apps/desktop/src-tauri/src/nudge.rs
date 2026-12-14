@@ -1,28 +1,40 @@
-//! Waking a Claude app session for the user. A Claude Code session in the Claude app that is
-//! not running takes a message only when a turn starts, and the app has no way in from outside
-//! that starts one: its links open a session but carry no words into it. So when the user asks
-//! Dispatch to wake one, Dispatch opens the session and types one line into it for them, as
-//! they would: it pastes the line (which says Dispatch typed it) and presses Return. The hook
-//! then hands the session its messages with that turn.
+//! Waking a Claude app session. A Claude Code session in the Claude app that is not running
+//! takes a message only when a turn starts, and the app has no way in from outside that starts
+//! one: its links open a session but carry no words into it. So Dispatch puts the waiting
+//! messages into the session's message box as its next prompt (under a line that says Dispatch
+//! typed them) and sends it, through the macOS accessibility interface: the words are set
+//! straight into the box and the app's own Send button is pressed. No key is pressed, the
+//! clipboard is not touched, and the Claude app need not be in front. The hook then knows the
+//! messages are in that turn.
+//!
+//! Two callers. The user presses Wake in the reminder: the session was opened in front, and
+//! stays there. Or the app does it by itself (`behind`): the session is opened behind whatever
+//! the user has in front, and afterwards the window is put back on the session it showed.
 //!
 //! This needs the Accessibility permission on macOS, which the user gives in System Settings.
-//! Only the Claude app is ever typed into, and only right after the user asked for it. Nothing
-//! is typed while the screen is locked, while the user is typing, or while the Claude app shows
-//! a dialog or a sheet: the line would land in the wrong place, or mix with theirs.
+//! Only the Claude app is ever touched. What is checked, by what the Claude app says about its
+//! window, before anything is put anywhere:
+//! - the window shows the session asked for (its page's address ends in the session's id);
+//! - the box is the one the app calls "Prompt", and it is empty: words the user has not sent
+//!   stay theirs, in that session and in the one the window is about to leave;
+//! - the screen is not locked and the app shows no dialog or sheet;
+//! - by itself only: the window is not in the Dock, and it shows a session, so that it can be
+//!   put back on it.
+//! The line counts as put in once the box holds words, and as sent once the box is empty
+//! again. Words that could not be sent are taken back out.
 //!
-//! Opening a session does not put the keyboard in its message box: it stays where the user
-//! left it, which can be a button, the terminal panel or a page in the browser pane. And the
-//! window may show another session than the one asked for. So Dispatch puts the keyboard in
-//! that session's message box itself, through the accessibility interface (no key, no click),
-//! and every key is pressed only while the Claude app says its window shows that session and
-//! its message box has the keyboard. The line is pasted only into an empty box (words the user
-//! has not sent stay theirs), and Return is pressed only once the line is seen to be in the box.
+//! Where the direct way does not take (a later Claude that names things differently), the old
+//! way, with keys sent to the Claude process only and each pressed only while the box has the
+//! keyboard (put there through the same interface): Return where the Send button is not
+//! found; and, only when the user asked from the reminder, the line pasted, with the clipboard
+//! put back. By itself the app never touches the clipboard: the user may be copying something.
 //!
-//! Seen from outside the Claude app on 2026-12-14 (a run from Terminal): the keyboard is not in
-//! the box after the link opens the session; putting it there this way works; and keys reach
-//! the box both when sent to the Claude process and when sent to the app in front. A letter
+//! Seen from outside the Claude app on 2026-12-14 (runs from Terminal): opening a session
+//! leaves the keyboard where it was; a link opened with `open -g` leaves the app behind; and
+//! with the app behind, all of these delivered a long message whole: words set into the box
+//! and Send pressed, words set and Return sent to the process, and paste with Return. A letter
 //! key goes through the user's input method (pinyin turns it into candidates), so no letter is
-//! ever typed: the line is pasted.
+//! ever typed.
 
 /// The Claude app.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -54,6 +66,7 @@ mod mac {
         fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
         fn AXUIElementCopyAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: *mut CFTypeRef) -> i32;
         fn AXUIElementSetAttributeValue(element: AXUIElementRef, attribute: CFStringRef, value: CFTypeRef) -> i32;
+        fn AXUIElementPerformAction(element: AXUIElementRef, action: CFStringRef) -> i32;
     }
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -188,6 +201,44 @@ mod mac {
         Ok(focused)
     }
 
+    fn set(element: &CFType, name: &'static str, value: CFTypeRef) -> bool {
+        let key = CFString::from_static_string(name);
+        // SAFETY: a live element, and a key and a value that outlive the call
+        unsafe { AXUIElementSetAttributeValue(element.as_CFTypeRef(), key.as_concrete_TypeRef(), value) == 0 }
+    }
+
+    fn perform(element: &CFType, action: &'static str) -> bool {
+        let action = CFString::from_static_string(action);
+        // SAFETY: a live element and a CFString that outlives the call
+        unsafe { AXUIElementPerformAction(element.as_CFTypeRef(), action.as_concrete_TypeRef()) == 0 }
+    }
+
+    fn children(element: &CFType) -> Vec<CFType> {
+        let Some(list) = attribute(element.as_CFTypeRef(), "AXChildren").and_then(|v| v.downcast::<CFArray>()) else { return vec![] };
+        // SAFETY: items of a CFArray the element handed us; each is retained here
+        list.iter().map(|c| unsafe { CFType::wrap_under_get_rule(*c as CFTypeRef) }).collect()
+    }
+
+    /// The Claude app's window: the one with the keyboard, or its main one when the app is
+    /// behind others.
+    fn window(pid: i32) -> Option<CFType> {
+        let app = app_element(pid)?;
+        attribute(app.as_CFTypeRef(), "AXFocusedWindow").or_else(|| attribute(app.as_CFTypeRef(), "AXMainWindow"))
+    }
+
+    fn wait_for<T>(max: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+        let start = Instant::now();
+        loop {
+            if let Some(found) = look() {
+                return Some(found);
+            }
+            if start.elapsed() > max {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
     /// The message box of `session`, looked for in what the window holds: it need not have the
     /// keyboard. None when the window shows another session.
     fn find_box(element: &CFType, session: &str, depth: usize, seen: &mut usize) -> Option<CFType> {
@@ -199,10 +250,12 @@ mod mac {
         if word(e, "AXRole") == "AXTextArea" {
             return judge("AXTextArea", &word(e, "AXDescription"), &page(element), session).is_ok().then(|| element.clone());
         }
-        let children = attribute(e, "AXChildren").and_then(|v| v.downcast::<CFArray>())?;
-        // SAFETY: items of a CFArray the element handed us; each is retained here
-        let children: Vec<CFType> = children.iter().map(|c| unsafe { CFType::wrap_under_get_rule(*c as CFTypeRef) }).collect();
-        children.iter().find_map(|c| find_box(c, session, depth + 1, seen))
+        children(element).iter().find_map(|c| find_box(c, session, depth + 1, seen))
+    }
+
+    /// The message box of `session` in the Claude app's window, wherever the keyboard is.
+    fn the_box(pid: i32, session: &str) -> Option<CFType> {
+        window(pid).and_then(|w| find_box(&w, session, 0, &mut 0))
     }
 
     /// The message box of `session` with the keyboard in it. Opening a session leaves the
@@ -216,12 +269,9 @@ mod mac {
             if let Ok(found) = message_box(pid, session) {
                 return Ok(found);
             }
-            let window = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedWindow").or_else(|| attribute(app.as_CFTypeRef(), "AXMainWindow")));
-            if let Some(found) = window.and_then(|w| find_box(&w, session, 0, &mut 0)) {
+            if let Some(found) = the_box(pid, session) {
                 why = NOT_IN_THE_BOX;
-                let key = CFString::from_static_string("AXFocused");
-                // SAFETY: a live element, a CFString and a CFBoolean that outlive the call
-                unsafe { AXUIElementSetAttributeValue(found.as_CFTypeRef(), key.as_concrete_TypeRef(), CFBoolean::true_value().as_CFTypeRef()) };
+                set(&found, "AXFocused", CFBoolean::true_value().as_CFTypeRef());
             }
             if start.elapsed() > Duration::from_secs(5) {
                 return Err(why);
@@ -376,14 +426,10 @@ mod mac {
         }
     }
 
-    /// Press a key in the Claude app. Checked right before each one: the app is in front, its
-    /// window shows `session`, and the message box has the keyboard. Anything else, and
-    /// nothing is pressed.
+    /// Press a key in the Claude app: sent to its process only, so it lands nowhere else
+    /// whatever the user has in front. Checked right before each one: the window shows
+    /// `session` and its message box has the keyboard. Anything else, and nothing is pressed.
     fn press(pid: i32, session: &str, key: CGKeyCode, command: bool) -> Result<(), String> {
-        match front() {
-            Some((id, p)) if id == CLAUDE && p == pid => {}
-            _ => return Err("the Claude app is no longer in front".into()),
-        }
         message_box(pid, session)?;
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).map_err(|_| "no event source".to_string())?;
         for down in [true, false] {
@@ -391,19 +437,276 @@ mod mac {
             if command {
                 e.set_flags(CGEventFlags::CGEventFlagCommand);
             }
-            // to the Claude app only, wherever the user clicks meanwhile
             e.post_to_pid(pid);
             std::thread::sleep(Duration::from_millis(25));
         }
         Ok(())
     }
 
-    /// Wait for the Claude app to come to the front with the session the link opened (`session`:
-    /// the app's own id for it, `local_…`), then paste `line` into it and press Return. The
-    /// clipboard is put back as it was.
-    pub fn type_line(line: &str, session: &str) -> Result<(), String> {
+    /// The Claude app's process, when it is running.
+    fn running() -> Option<i32> {
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: NSRunningApplication may be asked from any thread; every object is checked
+            unsafe {
+                let apps: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationsWithBundleIdentifier: ns_string(CLAUDE)];
+                if apps.is_null() {
+                    return None;
+                }
+                let n: usize = msg_send![apps, count];
+                if n == 0 {
+                    return None;
+                }
+                let app: *mut AnyObject = msg_send![apps, objectAtIndex: 0usize];
+                let pid: i32 = msg_send![app, processIdentifier];
+                (pid > 0).then_some(pid)
+            }
+        })
+    }
+
+    /// Whether the Claude app is the one in front.
+    pub fn in_front() -> bool {
+        objc2::rc::autoreleasepool(|_| matches!(front(), Some((id, _)) if id == CLAUDE))
+    }
+
+    /// The session a page's address names (`…/local_…`), when it is a session's page.
+    fn session_in(page: &str) -> Option<String> {
+        page.split(['/', '?', '#', '&', '=']).find(|part| part.len() >= 12 && part.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("local_"))).map(str::to_string)
+    }
+
+    /// Whether a session id is only what the Claude app's ids are made of: it goes into a link.
+    fn plain(session: &str) -> bool {
+        session.len() >= 12 && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    /// The addresses of the pages the window holds: the app's own, and one in its browser pane.
+    fn pages(element: &CFType, depth: usize, seen: &mut usize, out: &mut Vec<String>) {
+        *seen += 1;
+        if depth > 40 || *seen > 4000 {
+            return;
+        }
+        let e = element.as_CFTypeRef();
+        if word(e, "AXRole") == "AXWebArea" {
+            // a page is one thing: what it holds is not looked through for another
+            out.push(attribute(e, "AXURL").and_then(|v| v.downcast::<CFURL>()).map(|u| u.get_string().to_string()).unwrap_or_default());
+            return;
+        }
+        for c in children(element) {
+            pages(&c, depth + 1, seen, out);
+        }
+    }
+
+    /// The session the window shows, when it shows one.
+    fn shown(window: &CFType) -> Option<String> {
+        let mut all = vec![];
+        pages(window, 0, &mut 0, &mut all);
+        all.iter().find_map(|p| session_in(p))
+    }
+
+    /// Whether the app calls this button its Send button.
+    fn is_send(label: &str) -> bool {
+        let label = label.trim().to_ascii_lowercase();
+        label == "send" || label.starts_with("send ")
+    }
+
+    /// The app's own Send button by the message box. Looked for right around the box, climbing
+    /// from it only while what is looked through stays small: the conversation above is never
+    /// read, and a button in it is never pressed.
+    fn send_button(message_box: &CFType) -> Option<CFType> {
+        fn find(element: &CFType, depth: usize, seen: &mut usize) -> Option<CFType> {
+            *seen += 1;
+            if depth > 30 || *seen > 400 {
+                return None;
+            }
+            let e = element.as_CFTypeRef();
+            if word(e, "AXRole") == "AXButton" {
+                return (is_send(&word(e, "AXDescription")) || is_send(&word(e, "AXTitle"))).then(|| element.clone());
+            }
+            children(element).iter().find_map(|c| find(c, depth + 1, seen))
+        }
+        let mut at = attribute(message_box.as_CFTypeRef(), "AXParent");
+        for _ in 0..8 {
+            let parent = at?;
+            let mut seen = 0;
+            let found = find(&parent, 0, &mut seen);
+            if seen > 150 {
+                return None;
+            }
+            if found.is_some() {
+                return found;
+            }
+            at = attribute(parent.as_CFTypeRef(), "AXParent");
+        }
+        None
+    }
+
+    const DRAFT: &str = "a message box in the Claude app holds words that were not sent";
+
+    /// What the Claude app's window showed before Dispatch changed it: another session, and
+    /// whether its message box had the keyboard. Put back afterwards.
+    struct Before {
+        session: String,
+        keyboard: bool,
+    }
+
+    /// Whether a line can go into a session behind the user's windows now, and what the window
+    /// shows when that is another session. Nothing is changed. Not while the screen is locked,
+    /// the app shows a dialog or its window is in the Dock; not while the window shows
+    /// something Dispatch could not bring back afterwards (a page that is not a session); and
+    /// not while the session in the window has words in its message box the user has not
+    /// sent, whether it is the one asked for or the one the window is about to leave.
+    fn look(pid: i32, session: &str) -> Result<Option<Before>, String> {
+        if screen_locked() {
+            return Err("the screen is locked".into());
+        }
+        if dialog_up(pid) {
+            return Err("the Claude app shows a dialog".into());
+        }
+        // the app answers about its window a moment after it is first asked
+        let said = |w: &CFType| {
+            let mut all = vec![];
+            pages(w, 0, &mut 0, &mut all);
+            !all.is_empty()
+        };
+        let window = wait_for(Duration::from_secs(3), || window(pid).filter(said)).ok_or("the Claude app says nothing about its window")?;
+        if attribute(window.as_CFTypeRef(), "AXMinimized").and_then(|v| v.downcast::<CFBoolean>()).is_some_and(|b| b == CFBoolean::true_value()) {
+            return Err("the Claude app's window is in the Dock".into());
+        }
+        let showing = shown(&window).ok_or("the Claude app's window shows a page Dispatch could not bring back")?;
+        if find_box(&window, &showing, 0, &mut 0).is_some_and(|b| !empty(&b)) {
+            return Err(DRAFT.into());
+        }
+        if showing.eq_ignore_ascii_case(session) {
+            return Ok(None);
+        }
+        let keyboard = message_box(pid, &showing).is_ok();
+        Ok(Some(Before { session: showing, keyboard }))
+    }
+
+    /// Open a session in the Claude app's window without bringing the app to the front.
+    fn open_behind(session: &str) -> bool {
+        std::process::Command::new("open").args(["-g", &format!("claude://code/continue?session={session}")]).status().map(|s| s.success()).unwrap_or(false)
+    }
+
+    /// The keys of the old way are pressed in the Claude app: not while the user is typing in it.
+    fn quiet(pid: i32) -> Result<(), String> {
+        let theirs = matches!(front(), Some((id, p)) if id == CLAUDE && p == pid);
+        if theirs && !keys_quiet(Duration::from_millis(700), Duration::from_secs(6)) {
+            return Err("keys were being pressed".into());
+        }
+        Ok(())
+    }
+
+    /// The old way of putting the line in: the keyboard is put in the box, and the line pasted.
+    /// The clipboard is put back as it was.
+    fn paste(pid: i32, session: &str, line: &str) -> Result<(), String> {
+        quiet(pid)?;
+        if !empty(&take_the_box(pid, session)?) {
+            return Err(DRAFT.into());
+        }
+        objc2::rc::autoreleasepool(|_| {
+            let saved = save();
+            put_text(line);
+            let pasted = press(pid, session, KEY_V, true).and_then(|_| arrived(pid, session));
+            std::thread::sleep(Duration::from_millis(400));
+            restore(&saved);
+            pasted
+        })
+    }
+
+    /// Put `line` into the message box of `session` and send it. The window gets eight seconds
+    /// to show the session. `clipboard`: whether the old way (paste) may be used where setting
+    /// the words directly does not take; never when the app does this by itself, since the
+    /// user may be copying something elsewhere at that moment.
+    fn hand_over(pid: i32, session: &str, line: &str, clipboard: bool) -> Result<(), String> {
+        wait_for(Duration::from_secs(8), || the_box(pid, session)).ok_or(NOT_SHOWN)?;
+        // a session just opened may still be drawing itself: what is found a moment later counts
+        std::thread::sleep(Duration::from_millis(600));
+        let message_box = the_box(pid, session).ok_or(NOT_SHOWN)?;
+        if !empty(&message_box) {
+            return Err(DRAFT.into());
+        }
+        let holds = || the_box(pid, session).filter(|b| !empty(b));
+        let gone = || the_box(pid, session).filter(empty);
+        let value = CFString::new(line);
+        set(&message_box, "AXValue", value.as_CFTypeRef());
+        let mut held = wait_for(Duration::from_millis(1500), holds);
+        if held.is_none() {
+            if !clipboard {
+                return Err("the Claude app's message box did not take the line".into());
+            }
+            paste(pid, session, line)?;
+            held = holds();
+        }
+        // the app shows its Send button a moment after the box has words
+        let button = wait_for(Duration::from_millis(1500), || held.as_ref().and_then(send_button));
+        let mut sent = button.is_some_and(|b| perform(&b, "AXPress")) && wait_for(Duration::from_secs(3), gone).is_some();
+        if !sent && holds().is_some() {
+            sent = quiet(pid).is_ok() && take_the_box(pid, session).is_ok() && press(pid, session, KEY_RETURN, false).is_ok() && wait_for(Duration::from_secs(3), gone).is_some();
+        }
+        if sent {
+            return Ok(());
+        }
+        // not sent: Dispatch's words do not stay in the user's message box
+        if let Some(b) = the_box(pid, session) {
+            let nothing = CFString::new("");
+            set(&b, "AXValue", nothing.as_CFTypeRef());
+        }
+        let out = wait_for(Duration::from_millis(1500), gone).is_some();
+        Err(if out { "the line was put in the Claude app's message box but could not be sent" } else { "the line is in the Claude app's message box and could not be sent" }.into())
+    }
+
+    /// Show again the session the window showed, with the keyboard where it was. Only while
+    /// the window still shows the session Dispatch opened: where the user went since is theirs.
+    fn put_back(pid: i32, session: &str, before: &Before) {
+        let still = window(pid).and_then(|w| shown(&w)).is_some_and(|s| s.eq_ignore_ascii_case(session));
+        if !still || !open_behind(&before.session) {
+            return;
+        }
+        if wait_for(Duration::from_secs(5), || the_box(pid, &before.session)).is_some() && before.keyboard {
+            let _ = take_the_box(pid, &before.session);
+        }
+    }
+
+    /// Whether a line could be delivered into `session` behind the user's windows now
+    /// (`deliver`, `behind`). Changes nothing the user sees.
+    pub fn ready_behind(session: &str) -> Result<(), String> {
         if !trusted(false) {
             return Err("no Accessibility permission".into());
+        }
+        if !plain(session) {
+            return Err(NOT_SHOWN.into());
+        }
+        let pid = running().ok_or("the Claude app is not running")?;
+        describe(pid);
+        look(pid, session).map(|_| ())
+    }
+
+    /// Put `line` into the Claude app session `session` (the app's own id for it, `local_…`)
+    /// as its next prompt, and send it. `behind`: the app does it by itself, behind whatever
+    /// the user has in front; the session is opened there, and afterwards the window is put
+    /// back on the session it showed. Otherwise the user asked for it from the reminder: the
+    /// link was opened in front, and the session stays there.
+    pub fn deliver(line: &str, session: &str, behind: bool) -> Result<(), String> {
+        if !trusted(false) {
+            return Err("no Accessibility permission".into());
+        }
+        if !plain(session) {
+            return Err(NOT_SHOWN.into());
+        }
+        if behind {
+            let pid = running().ok_or("the Claude app is not running")?;
+            describe(pid);
+            let before = look(pid, session)?;
+            if the_box(pid, session).is_none() && !open_behind(session) {
+                return Err("the session could not be opened in the Claude app".into());
+            }
+            let result = hand_over(pid, session, line, false);
+            if let Some(before) = &before {
+                // the app has the prompt: a moment for it to start the turn, then back
+                std::thread::sleep(Duration::from_millis(500));
+                put_back(pid, session, before);
+            }
+            return result;
         }
         let start = Instant::now();
         let pid = loop {
@@ -413,34 +716,14 @@ mod mac {
                 _ => std::thread::sleep(Duration::from_millis(100)),
             }
         };
-        // asked now, so that it has an answer once the session shows
         describe(pid);
-        // the link switches the window to the session: give it a moment to show it
-        std::thread::sleep(Duration::from_millis(1500));
         if screen_locked() {
             return Err("the screen is locked".into());
-        }
-        if !keys_quiet(Duration::from_millis(700), Duration::from_secs(6)) {
-            return Err("keys were being pressed".into());
         }
         if dialog_up(pid) {
             return Err("the Claude app shows a dialog".into());
         }
-        match front() {
-            Some((id, p)) if id == CLAUDE && p == pid => {}
-            _ => return Err("the Claude app is no longer in front".into()),
-        }
-        if !empty(&take_the_box(pid, session)?) {
-            return Err("the Claude app's message box holds words that were not sent".into());
-        }
-        objc2::rc::autoreleasepool(|_| {
-            let saved = save();
-            put_text(line);
-            let typed = press(pid, session, KEY_V, true).and_then(|_| arrived(pid, session)).and_then(|_| press(pid, session, KEY_RETURN, false));
-            std::thread::sleep(Duration::from_millis(400));
-            restore(&saved);
-            typed
-        })
+        hand_over(pid, session, line, true)
     }
 
     #[cfg(test)]
@@ -449,7 +732,7 @@ mod mac {
 
         #[test]
         fn only_the_message_box_of_the_session_asked_for_is_typed_into() {
-            let (session, page) = ("local_c2f77331-a226-4d8a-8c83-29a77675bc02", "https://claude.ai/epitaxy/local_c2f77331-a226-4d8a-8c83-29a77675bc02");
+            let (session, page) = ("local_0a1b2c3d-1111-4222-8333-444455556666", "https://claude.ai/epitaxy/local_0a1b2c3d-1111-4222-8333-444455556666");
             assert_eq!(judge("AXTextArea", "Prompt", page, session), Ok(()));
             assert_eq!(judge("AXTextArea", "Prompt", &format!("{page}?panel=diff#top"), &session.to_uppercase()), Ok(()));
             // the window shows another session: the line would be sent to the wrong one
@@ -465,6 +748,143 @@ mod mac {
             assert_eq!(judge("", "", "", session), Err(NOT_SHOWN));
             assert_eq!(judge("AXTextArea", "Prompt", "https://claude.ai/epitaxy/", ""), Err(NOT_SHOWN));
             assert_eq!(judge("AXTextArea", "Prompt", page, "local_"), Err(NOT_SHOWN));
+        }
+
+        #[test]
+        fn a_page_names_its_session_and_a_link_takes_only_an_id() {
+            assert_eq!(session_in("https://claude.ai/epitaxy/local_0a1b2c3d-1111-4222-8333-444455556666").as_deref(), Some("local_0a1b2c3d-1111-4222-8333-444455556666"));
+            assert_eq!(session_in("https://claude.ai/epitaxy/LOCAL_0a1b2c3d-a226?panel=diff").as_deref(), Some("LOCAL_0a1b2c3d-a226"));
+            // the app's other pages, and a page in the browser pane
+            assert_eq!(session_in("https://claude.ai/epitaxy"), None);
+            assert_eq!(session_in("https://claude.ai/chat/8f2c1c5e-0000-4000-8000-000000000000"), None);
+            assert_eq!(session_in("https://example.com/local_"), None);
+            assert!(plain("local_0a1b2c3d-1111-4222-8333-444455556666"));
+            assert!(!plain("local_0a1b2c3d&x=1 --args"));
+            assert!(!plain("local_"));
+        }
+
+        #[test]
+        fn only_the_send_button_is_pressed() {
+            assert!(is_send("Send"));
+            assert!(is_send("Send message"));
+            assert!(is_send(" send "));
+            // what else sits by the message box, or in a conversation
+            assert!(!is_send("Talk to Claude"));
+            assert!(!is_send("Scroll to bottom"));
+            assert!(!is_send("Resend"));
+            assert!(!is_send("Sending"));
+            assert!(!is_send(""));
+        }
+
+        /// Whether this process runs under the Claude app.
+        fn inside_claude() -> bool {
+            let mut pid = std::process::id().to_string();
+            for _ in 0..24 {
+                let Ok(out) = std::process::Command::new("ps").args(["-o", "ppid=,comm=", "-p", &pid]).output() else { return false };
+                let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let Some((parent, comm)) = line.split_once(char::is_whitespace) else { return false };
+                if comm.contains("Claude.app") {
+                    return true;
+                }
+                if matches!(parent.trim(), "0" | "1") {
+                    return false;
+                }
+                pid = parent.trim().to_string();
+            }
+            false
+        }
+
+        /// By hand, from outside the Claude app (Terminal), with another app in front: delivers
+        /// one test line into the session `DISPATCH_DELIVER_TEST_SESSION` the way the app does
+        /// by itself, and says what the window showed before and after. A session of the
+        /// Claude app must never run this on its own window.
+        #[test]
+        #[ignore]
+        fn delivers_behind_into_a_real_session() {
+            use std::io::Write;
+            let session = std::env::var("DISPATCH_DELIVER_TEST_SESSION").expect("DISPATCH_DELIVER_TEST_SESSION");
+            let mut report = std::env::var("DISPATCH_DELIVER_TEST_REPORT").ok().and_then(|p| std::fs::File::create(p).ok());
+            let mut say = |line: String| {
+                eprintln!("{line}");
+                if let Some(f) = report.as_mut() {
+                    let _ = writeln!(f, "{line}");
+                }
+            };
+            if inside_claude() {
+                return say("结果：这次是在 Claude 里面跑的，不算数，什么都没做。".into());
+            }
+            let short = |s: Option<String>| s.map(|s| s.chars().take(14).collect::<String>()).unwrap_or_else(|| "不是会话页面".into());
+            let showing = || running().and_then(window).and_then(|w| shown(&w));
+            let before = showing();
+            let was_front = in_front();
+            let ready = ready_behind(&session);
+            say(format!("1 送之前：窗口显示 {}；Claude {}；现在能送：{}", short(before.clone()), if was_front { "在最前面" } else { "在后台" }, ready.clone().map(|_| "能".to_string()).unwrap_or_else(|e| format!("不能（{e}）"))));
+            if ready.is_err() {
+                return say("结果：现在不能送，什么都没做。".into());
+            }
+            let line = "（Dispatch 后台送达自检）这是 Dispatch 开发会话自己发的测试消息：用产品里真正的那段代码，在后台把一段话送进这个会话。收到后只需要记下收到了，不用做别的。\n\n第二段：换行、中文标点「」、symbols <>&\"'`$ \\ / 都应原样到达。\n\n最后一行：END-OF-DELIVER-TEST";
+            let start = Instant::now();
+            let result = deliver(line, &session, true);
+            say(format!("2 送达：{}（用时 {:.1} 秒）", result.clone().map(|_| "输入框清空了，看起来发出去了".to_string()).unwrap_or_else(|e| format!("没成（{e}）")), start.elapsed().as_secs_f32()));
+            std::thread::sleep(Duration::from_millis(800));
+            let after = showing();
+            let back = before.is_some() && after.as_deref().map(str::to_lowercase) == before.as_deref().map(str::to_lowercase);
+            let same = before.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(&session));
+            say(format!("3 送之后：窗口显示 {}（{}）；Claude {}", short(after), if same { "本来就显示着目标会话，没有测到切换和换回" } else if back { "换回了原来的会话" } else if before.is_none() { "原来不是会话页面，没法换回" } else { "没有换回原来的会话" }, if in_front() { "在最前面" } else { "仍在后台" }));
+            say(format!("结果：{}", if result.is_ok() { "从输入框看发出去了。到底收到没有，以 Dispatch dev 会话里出现的为准。" } else { "没送成。" }));
+        }
+
+        /// By hand, from Terminal: the same behind a locked screen, which the app does not do
+        /// (it waits while the screen is locked). Waits for the screen to be locked, then goes
+        /// through the steps without that check, to learn whether it could.
+        #[test]
+        #[ignore]
+        fn what_happens_behind_a_locked_screen() {
+            use std::io::Write;
+            let session = std::env::var("DISPATCH_DELIVER_TEST_SESSION").expect("DISPATCH_DELIVER_TEST_SESSION");
+            let mut report = std::env::var("DISPATCH_DELIVER_TEST_REPORT").ok().and_then(|p| std::fs::File::create(p).ok());
+            let mut say = |line: String| {
+                eprintln!("{line}");
+                if let Some(f) = report.as_mut() {
+                    let _ = writeln!(f, "{line}");
+                }
+            };
+            if inside_claude() {
+                return say("结果：这次是在 Claude 里面跑的，不算数，什么都没做。".into());
+            }
+            if wait_for(Duration::from_secs(60), || screen_locked().then_some(())).is_none() {
+                return say("结果：一分钟内屏幕没有锁上，这一项没测，什么都没做。".into());
+            }
+            // the lock screen is up: a moment for the windows behind it to settle
+            std::thread::sleep(Duration::from_secs(4));
+            let Some(pid) = running() else { return say("结果：Claude 没在运行，什么都没做。".into()) };
+            describe(pid);
+            let short = |s: Option<String>| s.map(|s| s.chars().take(14).collect::<String>()).unwrap_or_else(|| "读不到".into());
+            let before = wait_for(Duration::from_secs(4), || window(pid).and_then(|w| shown(&w)));
+            say(format!("1 锁屏后：窗口显示 {}", short(before.clone())));
+            let Some(before) = before else { return say("结果：锁屏后读不到 Claude 的窗口，什么都没做。".into()) };
+            if find_box(&window(pid).expect("window"), &before, 0, &mut 0).is_some_and(|b| !empty(&b)) {
+                return say("结果：窗口里的会话有没发出去的字，什么都没做。".into());
+            }
+            let other = !before.eq_ignore_ascii_case(&session);
+            if other && !open_behind(&session) {
+                return say("结果：锁屏后打不开目标会话，什么都没做。".into());
+            }
+            let line = "（Dispatch 锁屏送达自检）这是 Dispatch 开发会话自己发的测试消息：屏幕锁着的时候，在后台把一段话送进这个会话。收到后只需要记下收到了，不用做别的。\n\n最后一行：END-OF-LOCKED-TEST";
+            let start = Instant::now();
+            let result = hand_over(pid, &session, line, false);
+            say(format!("2 送达：{}（用时 {:.1} 秒）", result.clone().map(|_| "输入框清空了，看起来发出去了".to_string()).unwrap_or_else(|e| format!("没成（{e}）")), start.elapsed().as_secs_f32()));
+            if other {
+                std::thread::sleep(Duration::from_millis(500));
+                put_back(pid, &session, &Before { session: before.clone(), keyboard: false });
+                std::thread::sleep(Duration::from_millis(800));
+                let after = window(pid).and_then(|w| shown(&w));
+                let back = after.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&before));
+                say(format!("3 送之后：窗口显示 {}（{}）", short(after), if back { "换回了原来的会话" } else { "没有换回原来的会话" }));
+            } else {
+                say("3 窗口本来就显示着目标会话，没有测到切换和换回。".into());
+            }
+            say(format!("结果：{}", if result.is_ok() { "锁屏时从输入框看也发出去了。到底收到没有，以 Dispatch dev 会话里出现的为准。" } else { "锁屏时没送成。" }));
         }
 
         /// Reads only: what the running Claude app says has the keyboard now. Run by hand.
@@ -496,14 +916,34 @@ pub fn trusted(ask: bool) -> bool {
     }
 }
 
-/// Type `line` into the Claude app once it is in front with the session just opened
-/// (`session`: the Claude app's own id for it, `local_…`).
-pub fn type_line(line: &str, session: &str) -> Result<(), String> {
+/// Put `line` into the Claude app session `session` (the Claude app's own id for it,
+/// `local_…`) as its next prompt and send it. `behind`: by the app itself, behind whatever the
+/// user has in front; otherwise for the user who just opened the session in front.
+pub fn deliver(line: &str, session: &str, behind: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    return mac::type_line(line, session);
+    return mac::deliver(line, session, behind);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (line, session);
+        let _ = (line, session, behind);
         Err("only on macOS".into())
     }
+}
+
+/// Whether a line could be delivered into `session` behind the user's windows now.
+pub fn ready_behind(session: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return mac::ready_behind(session);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = session;
+        Err("only on macOS".into())
+    }
+}
+
+/// Whether the Claude app is the app in front.
+pub fn claude_in_front() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::in_front();
+    #[cfg(not(target_os = "macos"))]
+    false
 }

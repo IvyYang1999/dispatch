@@ -152,6 +152,19 @@ pub fn waiting_for_a_turn(store: &Store, session_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the app puts this waiting copy into its session by itself: a Claude app session
+/// that is not running, with the app set to open sessions on its own and to type for the user
+/// in the Claude app, and allowed to (`can_type`). Once for a copy: one already typed in, by
+/// the app or after the user pressed Wake, that still waits is the user's to look at.
+pub fn delivers_itself(w: &Value, mode: &str, claude_mode: &str, can_type: bool) -> bool {
+    mode == "auto" && claude_mode == "type" && can_type && w["needs_turn"] == true && w["handed"] != true && w["typed"] != true
+}
+
+/// Whether a line was typed into the session for this copy, or is being typed now.
+fn typed(runs: &[Run]) -> bool {
+    runs.iter().any(|r| r.action == "wake" && (r.result == crate::hook::TYPING || r.result == "typed"))
+}
+
 /// A copy here that still waits for its session to take it, whether or not that session is
 /// found or running now.
 fn still_waits(l: &Letter) -> bool {
@@ -329,6 +342,8 @@ pub fn waiting(store: &Store) -> Vec<Value> {
             "from_host_name": l.from_host_name,
             "since": since,
             "woken": woken(&runs),
+            // typed into its session once already, and still waiting
+            "typed": typed(&runs),
             // the user took this session back: the app only reminds
             "handed": handed.iter().any(|id| id.eq_ignore_ascii_case(&s.id)),
             // opened for it a while ago and still waiting: something is off, the user is asked
@@ -375,6 +390,34 @@ mod tests {
     fn run(action: &str, result: &str, secs_ago: i64) -> Run {
         let at = (chrono::Local::now() - chrono::Duration::seconds(secs_ago)).to_rfc3339();
         Run { at, action: action.into(), result: result.into(), detail: String::new() }
+    }
+
+    /// A Claude app session that is not running: the app puts a copy in by itself only when it
+    /// is set to and allowed to, and once for a copy.
+    #[test]
+    fn the_app_delivers_by_itself_once_and_only_when_set_to() {
+        let w = json!({ "needs_turn": true, "handed": false, "typed": false });
+        assert!(delivers_itself(&w, "auto", "type", true));
+        assert!(!delivers_itself(&w, "ask", "type", true), "remind only: the user presses Wake");
+        assert!(!delivers_itself(&w, "auto", "open", true), "open only: the user types");
+        assert!(!delivers_itself(&w, "auto", "type", false), "no Accessibility permission");
+        let mut other = w.clone();
+        other["needs_turn"] = json!(false);
+        assert!(!delivers_itself(&other, "auto", "type", true), "a session that takes it when opened");
+        let mut again = w.clone();
+        again["typed"] = json!(true);
+        assert!(!delivers_itself(&again, "auto", "type", true), "typed in once already");
+        let mut theirs = w.clone();
+        theirs["handed"] = json!(true);
+        assert!(!delivers_itself(&theirs, "auto", "type", true), "the user took the session back");
+        // typed in, or being typed in, by anyone; a session only opened was not
+        let mut typing = run("wake", crate::hook::TYPING, 5);
+        typing.detail = "auto".into();
+        assert!(typed(&[typing]));
+        let mut failed = run("wake", "typed", 50);
+        failed.detail = "failed: the screen is locked".into();
+        assert!(typed(&[failed]));
+        assert!(!typed(&[run("wake", "opened", 5), run("codex", "queued", 9)]));
     }
 
     /// The reminder that would not go away: a message the thread took hours ago, whose line has

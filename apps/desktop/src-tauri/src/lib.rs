@@ -93,6 +93,8 @@ struct Waits {
     running: std::sync::Arc<Mutex<std::collections::HashMap<String, BackgroundRun>>>,
     /// Claude app sessions being woken now (`nudge`): pressing Wake again waits for that.
     waking: Mutex<HashSet<String>>,
+    /// Since when the app has seen each copy wait for a Claude app session that is not running.
+    seen: Mutex<std::collections::HashMap<String, Instant>>,
 }
 
 /// How the reminder wakes a Claude app session here: `type` only on macOS.
@@ -136,17 +138,35 @@ const QUIET_SECS: u64 = 3;
 /// A session the app opened itself is not opened again for this long.
 const REOPEN_SECS: u64 = 600;
 
+/// With a Claude app session in front, the app waits for the user to have been away from
+/// keyboard and mouse this long before it switches the window to another session and back.
+const AWAY_SECS: u64 = 60;
+/// How long the app keeps a copy for a Claude app session that is not running to itself
+/// before the user is reminded of it: the time it takes to put the copy in by itself while
+/// nothing is in the way, with room to spare. Counted from when the app saw it wait, not from
+/// when it was sent: a session that stops with an old message unread gets the same time.
+const ITSELF_SECS: u64 = 30;
+
 /// Why a waiting message needs the user, or None when the app takes care of it: the user took
 /// the session back from the app (`handed`), someone has to type in it, since opening a Claude
-/// app session starts no turn (`type`), the setting says remind only (`ask`), opening failed
-/// (`failed`), it was opened and still has not taken the message (`stuck`), or there is no way
-/// to open it here (`manual`).
+/// app session starts no turn (`type`: the app is not set or allowed to do that by itself, or
+/// it tried and the message still waits, or it has found no moment to for half a minute), the
+/// setting says remind only (`ask`), opening failed (`failed`), it was opened and still has
+/// not taken the message (`stuck`), or there is no way to open it here (`manual`).
 fn needs_you(app: &AppHandle, mode: &str, w: &Value) -> Option<&'static str> {
     let sid = w["session"]["id"].as_str().unwrap_or("");
     if w["handed"] == true {
         return Some("handed");
     }
     if w["needs_turn"] == true {
+        // a line is being put in it now, or was a moment ago: the session is given time to take it
+        if app.state::<Waits>().waking.lock().map(|x| x.contains(&sid.to_lowercase())).unwrap_or(false) {
+            return None;
+        }
+        let brief = app.state::<Waits>().seen.lock().ok().and_then(|m| w["letter_id"].as_str().and_then(|id| m.get(id).map(|t| t.elapsed() < Duration::from_secs(ITSELF_SECS)))).unwrap_or(true);
+        if brief && wake::delivers_itself(w, mode, claude_mode(), nudge::trusted(false)) {
+            return None;
+        }
         return Some("type");
     }
     if mode != "auto" {
@@ -236,7 +256,7 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     if !typed.is_empty() && can_type {
         // the Claude app's own id for the session the link opened: what its window must show
         let shown = v["url"].as_str().and_then(|u| u.split_once("session=")).map(|(_, s)| s.to_string()).unwrap_or_default();
-        start_waking(&app, &id, &name, &shown, typed.clone());
+        start_waking(&app, &id, &name, &shown, typed.clone(), false);
         v["note"] = json!(t("wake.under_way"));
     } else if !typed.is_empty() && typing {
         v["note"] = json!(t("wake.need_access"));
@@ -252,10 +272,16 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     Ok(v)
 }
 
-/// Wake a Claude app session the user just opened: type its messages in as the prompt
-/// (`nudge`, `hook::typed_text`), then watch for the session to take these copies. When it has not within 40 seconds, its senders
-/// are told the user opened it, and the user is told to type in it.
-fn start_waking(app: &AppHandle, id: &str, name: &str, shown: &str, typed: Vec<String>) {
+/// One line is put into the Claude app at a time: it has one window.
+static DELIVERING: Mutex<()> = Mutex::new(());
+
+/// Wake a Claude app session: put its messages in as the prompt (`nudge`, `hook::typed_text`),
+/// then watch for the session to take these copies. The user just opened it from the reminder,
+/// or the app does it by itself, behind whatever the user has in front (`by_itself`). When the
+/// session has not taken them within 40 seconds: after the user's Wake its senders are told
+/// the user opened it, and the user is told to type in it; after the app's own try nothing is
+/// said, and the reminder comes up for these copies as it did before the app could do this.
+fn start_waking(app: &AppHandle, id: &str, name: &str, shown: &str, typed: Vec<String>, by_itself: bool) {
     let key = id.to_lowercase();
     if let Ok(mut w) = app.state::<Waits>().waking.lock() {
         w.insert(key.clone());
@@ -264,13 +290,19 @@ fn start_waking(app: &AppHandle, id: &str, name: &str, shown: &str, typed: Vec<S
     std::thread::spawn(move || {
         let store = Store::open();
         let result = match hook::typed_text(&store, &typed) {
-            Some(text) => nudge::type_line(&text, &shown),
+            Some(text) => {
+                let _one = DELIVERING.lock().unwrap_or_else(|e| e.into_inner());
+                nudge::deliver(&text, &shown, by_itself)
+            }
             None => Ok(()),
         };
         let detail = match &result {
-            Ok(()) => "user".to_string(),
+            Ok(()) => if by_itself { "auto" } else { "user" }.to_string(),
             Err(e) => format!("failed: {e}"),
         };
+        if let Err(e) = &result {
+            eprintln!("dispatch: putting a line into the Claude app session {id}: {e}");
+        }
         for l in &typed {
             let _ = store.append_run(l, "wake", "typed", &detail);
         }
@@ -287,9 +319,12 @@ fn start_waking(app: &AppHandle, id: &str, name: &str, shown: &str, typed: Vec<S
                 std::thread::sleep(Duration::from_secs(1));
             }
         };
-        if !taken {
+        if !taken && !by_itself {
             let _ = ops::notify_opened(&store, &typed);
             banner::show(&app, &t("wake.failed_title").replace("{name}", &name), t("wake.failed"), None);
+        }
+        if taken && by_itself && settings::notify_enabled() {
+            banner::show(&app, &t("wake.delivered_title").replace("{name}", &name), t("wake.delivered"), None);
         }
         if let Ok(mut w) = app.state::<Waits>().waking.lock() {
             w.remove(&key);
@@ -1960,6 +1995,8 @@ fn start_wake_watcher(app: AppHandle) {
         .name("dispatch-wake".into())
         .spawn(move || {
             let mut last: Vec<String> = vec![];
+            // why the app last could not put a line into the Claude app by itself: logged once
+            let mut last_wait: Option<String> = None;
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 grok_changed_notice(&app);
@@ -2086,6 +2123,55 @@ fn start_wake_watcher(app: AppHandle) {
                         forget_feed(&app);
                         let _ = app.emit("wait:changed", ());
                         let _ = app.emit("dispatch:changed", ());
+                    }
+                }
+                // a Claude app session that is not running takes a message only with a turn: the
+                // app puts the message into its message box and sends it, behind whatever the
+                // user has in front, and puts the Claude app's window back on the session it
+                // showed (`nudge`). One session at a time, and each copy once
+                if let Ok(mut seen) = app.state::<Waits>().seen.lock() {
+                    seen.retain(|id, _| ids.contains(id));
+                    for w in list.iter().filter(|w| w["needs_turn"] == true) {
+                        if let Some(id) = w["letter_id"].as_str() {
+                            seen.entry(id.to_string()).or_insert_with(Instant::now);
+                        }
+                    }
+                }
+                let can_type = mode == "auto" && claude_mode() == "type" && nudge::trusted(false);
+                let free = app.state::<Waits>().waking.lock().map(|w| w.is_empty()).unwrap_or(false);
+                if can_type && free {
+                    for w in &list {
+                        if !wake::delivers_itself(w, mode, "type", true) {
+                            continue;
+                        }
+                        let s = &w["session"];
+                        let (Some(sid), Some(shown)) = (s["id"].as_str(), s["url"].as_str().and_then(|u| u.split_once("session=")).map(|(_, id)| id.to_string())) else { continue };
+                        // with the Claude app in front its window is the user's: it is not
+                        // switched under their eyes, only once they have been away for a while
+                        if nudge::claude_in_front() && idle_secs().map(|s| s < AWAY_SECS).unwrap_or(true) {
+                            break;
+                        }
+                        // not now (the screen is locked, a dialog is up, words not sent are in a
+                        // message box): it waits, and the user is reminded after half a minute
+                        if let Err(e) = nudge::ready_behind(&shown) {
+                            if last_wait.as_deref() != Some(e.as_str()) {
+                                eprintln!("dispatch: not putting a line into the Claude app by itself now: {e}");
+                                last_wait = Some(e);
+                            }
+                            break;
+                        }
+                        last_wait = None;
+                        let typed = wake::waiting_for_a_turn(&store, sid);
+                        if typed.is_empty() {
+                            continue;
+                        }
+                        // typed in as the prompt: not handed over at the start of the process too
+                        for l in &typed {
+                            let _ = store.append_run(l, "wake", hook::TYPING, "auto");
+                        }
+                        start_waking(&app, sid, s["name"].as_str().unwrap_or(""), &shown, typed, true);
+                        let _ = app.emit("wait:changed", ());
+                        break;
                     }
                 }
                 // the reminder: only what the app could not take care of

@@ -252,6 +252,8 @@ pub(crate) fn pair(key: &str) -> (&'static str, &'static str) {
         "wake.background" => ("这个 Codex 会话没开着，Dispatch 在后台让它接着跑，跑完就放回去。之后在 Codex 里打开能看到全过程。", "Nobody had this Codex thread open, so Dispatch runs it in the background and lets it go when done. Open it in Codex to see what happened."),
         "wake.gave_way_title" => ("「{name}」已让给 Codex", "Let go of {name} for Codex"),
         "wake.gave_way" => ("你打开了 Codex，Dispatch 停下了后台这一轮，放开了这个会话。没做完的，在 Codex 里让它接着做就行。", "The Codex app is open now, so Dispatch stopped its background turn and let go of this thread. If it had not finished, tell it to carry on in Codex."),
+        "wake.delivered_title" => ("已把消息送进「{name}」", "Delivered the message to {name}"),
+        "wake.delivered" => ("它在 Claude 里没在运行。Dispatch 在后台把等它的消息放进它的输入框并发了出去，它已经收下。", "It was not running in Claude. Dispatch put the message waiting for it into its message box and sent it, behind your windows, and it has taken it."),
         "wake.handed_title" => ("已把「{name}」交还给 Codex", "Handed {name} back to Codex"),
         "wake.handed" => ("Dispatch 已停下并放开这个会话，之后不再自动打开它；发给它的消息会留着并提醒你。", "Dispatch stopped and let go of this thread and will not open it by itself again; messages for it stay and you are reminded."),
         "wake.handed_stuck" => ("已告诉后台停下，但这个会话还没被放开，请稍等几秒再试", "The background run was told to stop but still holds the thread; give it a few seconds and try again"),
