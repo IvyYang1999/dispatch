@@ -942,7 +942,7 @@ function ThreadPane({ th, onCompose, act, onSaved }: { th: Thread; onCompose: (t
   )
 }
 
-function Feed({ onCompose, pick, teams }: { onCompose: (to?: string) => void; pick: string | null; teams: TeamItem[] }) {
+function Feed({ onCompose, pick, onPicked, teams }: { onCompose: (to?: string) => void; pick: string | null; onPicked: () => void; teams: TeamItem[] }) {
   const lang = useLang()
   const [items, setItems] = useState<Thread[]>([])
   const [closed, toggleClosed] = useKeptSet('dispatch.feed.closed')
@@ -965,13 +965,16 @@ function Feed({ onCompose, pick, teams }: { onCompose: (to?: string) => void; pi
   const [picked, setPicked] = useState<string | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [err, setErr] = useState<string | null>(null)
-  // picked in the menu bar (a dispatch): show the conversation it is in, whatever the filter
+  // picked in the menu bar or from a notification (a dispatch): show the conversation it is
+  // in, whatever the filter. Taken once: the same one picked again opens again, and coming
+  // back to this page later does not.
   useEffect(() => {
     if (pick) {
       setPicked(pick)
       setFilter('all')
+      onPicked()
     }
-  }, [pick])
+  }, [pick, onPicked])
   useEffect(() => {
     if (!picked) return
     const th = items.find((x) => x.messages.some((m) => m.dispatch_id === picked))
@@ -4344,6 +4347,7 @@ export function App() {
     setSessionId(id)
     setScreen('session')
   }
+  const clearPick = useCallback(() => setPick(null), [])
   const feedPick = (dispatchId: string) => {
     setPick(dispatchId)
     setScreen('feed')
@@ -4433,7 +4437,7 @@ export function App() {
         </div>
       </nav>
       <main className="panel">
-        {screen === 'feed' && <Feed onCompose={compose} pick={pick} teams={sideTeams} />}
+        {screen === 'feed' && <Feed onCompose={compose} pick={pick} onPicked={clearPick} teams={sideTeams} />}
         {screen === 'agents' && <Agents onCompose={compose} onOpenPage={openPage} />}
         {screen === 'teams' && <Teams onOpenTeam={openTeam} onChanged={tick} />}
         {screen === 'team' && teamId && <TeamPage id={teamId} onBack={() => setScreen('teams')} onCompose={compose} onOpenPage={openPage} onFeedPick={feedPick} onChanged={tick} />}

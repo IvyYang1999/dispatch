@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, Theme};
-use tauri_plugin_notification::NotificationExt;
 
+mod banner;
 mod cli_sync;
 mod icons;
 mod nudge;
@@ -76,46 +76,6 @@ fn all_held(app: &AppHandle, store: &Store) -> Vec<String> {
     list.extend(held_there(app).iter().map(there_id));
     list
 }
-
-/// The message the newest notification was about, until the user is back in the app. macOS
-/// only says that the app was brought forward, not which notification was clicked: so coming
-/// back after a notification opens the message of the newest one, and coming back any other
-/// way after having looked at the window opens nothing in particular.
-#[derive(Default)]
-struct Noticed(Mutex<(u64, Option<String>)>);
-
-impl Noticed {
-    /// A notification went up about this message.
-    fn note(&self, dispatch_id: &str) {
-        if !dispatch_id.is_empty() {
-            let mut n = self.0.lock().unwrap();
-            *n = (n.0 + 1, Some(dispatch_id.to_string()));
-        }
-    }
-
-    /// The app was brought forward (a notification clicked, or the Dock): the message to open.
-    fn take(&self) -> Option<String> {
-        self.0.lock().unwrap().1.take()
-    }
-
-    /// Which notification is waiting now: `forget` drops it only if no newer one came since.
-    fn mark(&self) -> u64 {
-        self.0.lock().unwrap().0
-    }
-
-    /// The user has had the main window in front of them for a moment: the notification that
-    /// was waiting then is not waiting any more.
-    fn forget(&self, mark: u64) {
-        let mut n = self.0.lock().unwrap();
-        if n.0 == mark {
-            n.1 = None;
-        }
-    }
-}
-
-/// How long the window is in front before a waiting notification counts as seen. Clicking a
-/// notification brings the window forward and then says "reopen": the click must get there first.
-const SEEN_AFTER: Duration = Duration::from_millis(1500);
 
 const MAIN_WINDOW: &str = "main";
 const REVIEW_WINDOW: &str = "review";
@@ -313,7 +273,7 @@ fn start_waking(app: &AppHandle, id: &str, name: &str, typed: Vec<String>) {
         };
         if !taken {
             let _ = ops::notify_opened(&store, &typed);
-            let _ = app.notification().builder().title(t("wake.failed_title").replace("{name}", &name)).body(t("wake.failed")).show();
+            banner::show(&app, &t("wake.failed_title").replace("{name}", &name), t("wake.failed"), None);
         }
         if let Ok(mut w) = app.state::<Waits>().waking.lock() {
             w.remove(&key);
@@ -1748,7 +1708,7 @@ async fn update_round(app: &AppHandle) {
             first
         }).unwrap_or(false);
         if first && settings::notify_enabled() {
-            let _ = app.notification().builder().title("Dispatch").body(body).show();
+            banner::show(app, "Dispatch", &body, None);
         }
         let _ = app.emit("update:changed", ());
     }
@@ -1941,7 +1901,7 @@ fn grok_changed_notice(app: &AppHandle) {
     }
     let _ = settings::set("grok_changed_notified", json!(version));
     if settings::notify_enabled() {
-        let _ = app.notification().builder().title(t("grok.changed_title")).body(t("grok.changed").replace("{v}", &version)).show();
+        banner::show(app, t("grok.changed_title"), &t("grok.changed").replace("{v}", &version), None);
     }
 }
 
@@ -1975,7 +1935,7 @@ fn proposal_notice(app: &AppHandle) {
             Some(team) => t("propose.notify_change").replace("{team}", &team.name),
             None => t("propose.notify_new").replace("{team}", &p.name),
         };
-        let _ = app.notification().builder().title(title.replace("{name}", &p.from.name)).body(t("propose.notify_body")).show();
+        banner::show(app, &title.replace("{name}", &p.from.name), t("propose.notify_body"), None);
     }
 }
 
@@ -2028,7 +1988,7 @@ fn start_wake_watcher(app: AppHandle) {
                         wake::opened(&store, sid, "auto, background");
                         if settings::notify_enabled() {
                             let name = s["name"].as_str().unwrap_or("");
-                            let _ = app.notification().builder().title(t("wake.background_title").replace("{name}", name)).body(t("wake.background")).show();
+                            banner::show(&app, &t("wake.background_title").replace("{name}", name), t("wake.background"), None);
                         }
                         let (app2, sid) = (app.clone(), sid.to_string());
                         let _ = std::thread::Builder::new().name("dispatch-codex-run".into()).spawn(move || {
@@ -2083,7 +2043,7 @@ fn start_wake_watcher(app: AppHandle) {
                                 if settings::notify_enabled() {
                                     let name = s["name"].as_str().unwrap_or("");
                                     let body = if how == "app" { t("wake.opened_app").replace("{app}", s["harness"].as_str().unwrap_or("")) } else { t("wake.opened_terminal").to_string() };
-                                    let _ = app.notification().builder().title(t("wake.opened_title").replace("{name}", name)).body(body).show();
+                                    banner::show(&app, &t("wake.opened_title").replace("{name}", name), &body, None);
                                 }
                             }
                             None => {
@@ -2249,10 +2209,9 @@ fn refresh_tray(app: &AppHandle, sum: watch::Summary) {
 
 fn notify(app: &AppHandle, e: &watch::Event) {
     let (title, body) = watch::notification(e);
-    let _ = app.notification().builder().title(title).body(body).show();
-    // what clicking it should open
+    // what clicking it opens
     let (watch::Event::Reply { dispatch_id, .. } | watch::Event::Failed { dispatch_id, .. } | watch::Event::Unanswered { dispatch_id, .. } | watch::Event::Limited { dispatch_id, .. }) = e;
-    app.state::<Noticed>().note(dispatch_id);
+    banner::show(app, &title, &body, Some(dispatch_id.as_str()).filter(|id| !id.is_empty()));
 }
 
 /// Read the feed every few seconds (less often while the window is hidden); keep the tray,
@@ -2315,7 +2274,6 @@ pub fn run() {
         .manage(Cache::default())
         .manage(Reviews::default())
         .manage(Waits::default())
-        .manage(Noticed::default())
         .manage(Updates::default())
         .manage(cli_sync::State::default())
         .invoke_handler(tauri::generate_handler![
@@ -2333,6 +2291,14 @@ pub fn run() {
             apply_theme(app.handle());
             build_tray(app.handle())?;
             start_listener();
+            // a notification clicked: the window comes back, on the message it was about
+            let clicked = app.handle().clone();
+            banner::on_click(move |message| {
+                show_main(&clicked);
+                if let Some(dispatch_id) = message {
+                    let _ = clicked.emit("tray:select", dispatch_id);
+                }
+            });
             start_watcher(app.handle().clone());
             start_review_watcher(app.handle().clone());
             start_held_elsewhere_watcher(app.handle().clone());
@@ -2341,17 +2307,6 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // the user is looking at the main window: no notification is waiting to be opened
-            if let tauri::WindowEvent::Focused(true) = event {
-                if window.label() == MAIN_WINDOW {
-                    let app = window.app_handle().clone();
-                    let mark = app.state::<Noticed>().mark();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(SEEN_AFTER);
-                        app.state::<Noticed>().forget(mark);
-                    });
-                }
-            }
             // Closing the window keeps the app in the menu bar; Quit is in the tray menu and ⌘Q.
             // Closing the review window puts away what it holds until something new comes.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -2379,46 +2334,11 @@ pub fn run() {
                 let _ = u.install(bytes.as_slice());
             }
         }
-        // The Dock icon, or a notification clicked: bring the window back, whether it was hidden,
-        // minimized or just behind, and open the message the newest notification was about.
+        // The Dock icon: bring the window back, whether it was hidden, minimized or just behind.
+        // (A click on a notification is answered in `banner`.)
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
-            let noticed = app.state::<Noticed>().take();
             show_main(app);
-            if let Some(dispatch_id) = noticed {
-                let _ = app.emit("tray:select", dispatch_id);
-            }
         }
     });
-}
-
-#[cfg(test)]
-mod noticed_tests {
-    use super::Noticed;
-
-    #[test]
-    fn coming_back_after_a_notification_opens_the_newest_one_once() {
-        let n = Noticed::default();
-        assert_eq!(n.take(), None, "no notification: nothing to open");
-        n.note("d1");
-        n.note("d2");
-        assert_eq!(n.take().as_deref(), Some("d2"));
-        assert_eq!(n.take(), None, "opened once, not on every return");
-        n.note("");
-        assert_eq!(n.take(), None);
-    }
-
-    #[test]
-    fn a_window_looked_at_forgets_only_the_notification_it_saw() {
-        let n = Noticed::default();
-        n.note("d1");
-        let looked = n.mark();
-        // a newer one arrives before the look counts: it stays
-        n.note("d2");
-        n.forget(looked);
-        assert_eq!(n.take().as_deref(), Some("d2"));
-        n.note("d3");
-        n.forget(n.mark());
-        assert_eq!(n.take(), None, "seen in the window: coming back later opens nothing in particular");
-    }
 }
