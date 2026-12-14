@@ -234,7 +234,9 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
     })
     .await?;
     if !typed.is_empty() && can_type {
-        start_waking(&app, &id, &name, typed.clone());
+        // the Claude app's own id for the session the link opened: what its window must show
+        let shown = v["url"].as_str().and_then(|u| u.split_once("session=")).map(|(_, s)| s.to_string()).unwrap_or_default();
+        start_waking(&app, &id, &name, &shown, typed.clone());
         v["note"] = json!(t("wake.under_way"));
     } else if !typed.is_empty() && typing {
         v["note"] = json!(t("wake.need_access"));
@@ -253,16 +255,16 @@ async fn wait_open(app: AppHandle, id: String) -> Result<Value, String> {
 /// Wake a Claude app session the user just opened: type its messages in as the prompt
 /// (`nudge`, `hook::typed_text`), then watch for the session to take these copies. When it has not within 40 seconds, its senders
 /// are told the user opened it, and the user is told to type in it.
-fn start_waking(app: &AppHandle, id: &str, name: &str, typed: Vec<String>) {
+fn start_waking(app: &AppHandle, id: &str, name: &str, shown: &str, typed: Vec<String>) {
     let key = id.to_lowercase();
     if let Ok(mut w) = app.state::<Waits>().waking.lock() {
         w.insert(key.clone());
     }
-    let (app, id, name) = (app.clone(), id.to_string(), name.to_string());
+    let (app, id, name, shown) = (app.clone(), id.to_string(), name.to_string(), shown.to_string());
     std::thread::spawn(move || {
         let store = Store::open();
         let result = match hook::typed_text(&store, &typed) {
-            Some(text) => nudge::type_line(&text),
+            Some(text) => nudge::type_line(&text, &shown),
             None => Ok(()),
         };
         let detail = match &result {

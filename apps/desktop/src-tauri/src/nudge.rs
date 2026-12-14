@@ -11,10 +11,11 @@
 //! a dialog or a sheet: the line would land in the wrong place, or mix with theirs.
 //!
 //! Opening a session does not put the keyboard in its message box: it stays where the user
-//! left it, which can be a button, the terminal panel or a page in the browser pane. So every
-//! key is pressed only while the Claude app says its message box has the keyboard, the line is
-//! pasted only into an empty box (words the user has not sent stay theirs), and Return is
-//! pressed only once the line is seen to be in the box.
+//! left it, which can be a button, the terminal panel or a page in the browser pane. And the
+//! window may show another session than the one asked for. So every key is pressed only while
+//! the Claude app says its window shows that session and its message box has the keyboard, the
+//! line is pasted only into an empty box (words the user has not sent stay theirs), and Return
+//! is pressed only once the line is seen to be in the box.
 
 /// The Claude app.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -29,6 +30,7 @@ mod mac {
     use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
     use core_foundation::number::CFNumber;
     use core_foundation::string::{CFString, CFStringRef};
+    use core_foundation::url::CFURL;
     use core_graphics::event::{CGEvent, CGEventFlags, CGKeyCode};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
     use objc2::runtime::AnyObject;
@@ -139,35 +141,45 @@ mod mac {
         attribute(element, name).and_then(|v| v.downcast::<CFString>()).map(|s| s.to_string()).unwrap_or_default()
     }
 
-    /// Whether what has the keyboard is the box a message to the session is typed in, by what
+    const NOT_SHOWN: &str = "the Claude app's window is not showing this session";
+    const NOT_IN_THE_BOX: &str = "the keyboard is not in the Claude app's message box";
+
+    /// Whether what has the keyboard is the box a message to `session` is typed in, by what
     /// the Claude app says about it (seen 2026-12-14 with Claude 18.35363): a text area it
-    /// calls "Prompt", inside its composer (`around`: the style classes of what it sits in).
-    /// Both are asked for, since a page in the app's browser pane can have a "Prompt" box of
-    /// its own. When a later Claude names these differently, nothing is typed.
-    fn is_message_box(role: &str, label: &str, around: &[String]) -> bool {
-        role == "AXTextArea" && label == "Prompt" && around.iter().any(|class| class.contains("composer"))
+    /// calls "Prompt", on a page whose address ends in the session's own id (`local_…`). The
+    /// address tells the session from any other the window may show instead, and the app's own
+    /// page from one in its browser pane, which can have a "Prompt" box too; the name tells
+    /// the message box from the terminal panel. When a later Claude says these differently,
+    /// nothing is typed.
+    fn judge(role: &str, label: &str, page: &str, session: &str) -> Result<(), &'static str> {
+        let shown = session.len() >= 12 && page.split(['/', '?', '#', '&', '=']).any(|part| part.eq_ignore_ascii_case(session));
+        match (shown, role == "AXTextArea" && label == "Prompt") {
+            (false, _) => Err(NOT_SHOWN),
+            (true, false) => Err(NOT_IN_THE_BOX),
+            (true, true) => Ok(()),
+        }
     }
 
-    /// The Claude app's message box, when it is what has the keyboard.
-    fn message_box(pid: i32) -> Option<CFType> {
-        let app = app_element(pid)?;
-        let focused = attribute(app.as_CFTypeRef(), "AXFocusedUIElement")?;
-        let mut around = vec![];
-        let mut at = attribute(focused.as_CFTypeRef(), "AXParent");
-        for _ in 0..12 {
-            let Some(parent) = at else { break };
-            if let Some(classes) = attribute(parent.as_CFTypeRef(), "AXDOMClassList").and_then(|v| v.downcast::<CFArray>()) {
-                for class in classes.iter() {
-                    // SAFETY: an item of a CFArray the element handed us, kept alive by it
-                    if let Some(class) = unsafe { CFType::wrap_under_get_rule(*class as CFTypeRef) }.downcast::<CFString>() {
-                        around.push(class.to_string());
-                    }
-                }
+    /// The address of the page `element` is on.
+    fn page(element: &CFType) -> String {
+        let mut at = Some(element.clone());
+        for _ in 0..80 {
+            let Some(e) = at else { break };
+            if word(e.as_CFTypeRef(), "AXRole") == "AXWebArea" {
+                return attribute(e.as_CFTypeRef(), "AXURL").and_then(|v| v.downcast::<CFURL>()).map(|u| u.get_string().to_string()).unwrap_or_default();
             }
-            at = attribute(parent.as_CFTypeRef(), "AXParent");
+            at = attribute(e.as_CFTypeRef(), "AXParent");
         }
+        String::new()
+    }
+
+    /// The message box of `session` (the Claude app's id for it), when the window shows that
+    /// session and the box has the keyboard.
+    fn message_box(pid: i32, session: &str) -> Result<CFType, &'static str> {
+        let focused = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedUIElement")).ok_or(NOT_IN_THE_BOX)?;
         let f = focused.as_CFTypeRef();
-        is_message_box(&word(f, "AXRole"), &word(f, "AXDescription"), &around).then_some(focused)
+        judge(&word(f, "AXRole"), &word(f, "AXDescription"), &page(&focused), session)?;
+        Ok(focused)
     }
 
     /// How many characters the box holds.
@@ -183,10 +195,10 @@ mod mac {
 
     /// Wait for the pasted line to show in the box, which held `before` characters. A key the
     /// app did not take leaves the box as it was, and then Return must not follow.
-    fn arrived(pid: i32, before: Option<i64>) -> Result<(), String> {
+    fn arrived(pid: i32, session: &str, before: Option<i64>) -> Result<(), String> {
         let start = Instant::now();
         loop {
-            let now = message_box(pid).as_ref().and_then(held);
+            let now = message_box(pid, session).ok().as_ref().and_then(held);
             if matches!((before, now), (Some(before), Some(now)) if now > before) {
                 return Ok(());
             }
@@ -196,8 +208,6 @@ mod mac {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-
-    const NOT_IN_THE_BOX: &str = "the keyboard is not in the Claude app's message box";
 
     const KEY_V: CGKeyCode = 9;
     const KEY_RETURN: CGKeyCode = 36;
@@ -324,16 +334,15 @@ mod mac {
         }
     }
 
-    /// Press a key in the Claude app. Checked right before each one: the app is in front and
-    /// its message box has the keyboard. Anything else, and nothing is pressed.
-    fn press(pid: i32, key: CGKeyCode, command: bool) -> Result<(), String> {
+    /// Press a key in the Claude app. Checked right before each one: the app is in front, its
+    /// window shows `session`, and the message box has the keyboard. Anything else, and
+    /// nothing is pressed.
+    fn press(pid: i32, session: &str, key: CGKeyCode, command: bool) -> Result<(), String> {
         match front() {
             Some((id, p)) if id == CLAUDE && p == pid => {}
             _ => return Err("the Claude app is no longer in front".into()),
         }
-        if message_box(pid).is_none() {
-            return Err(NOT_IN_THE_BOX.into());
-        }
+        message_box(pid, session)?;
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).map_err(|_| "no event source".to_string())?;
         for down in [true, false] {
             let e = CGEvent::new_keyboard_event(source.clone(), key, down).map_err(|_| "no key event".to_string())?;
@@ -347,9 +356,10 @@ mod mac {
         Ok(())
     }
 
-    /// Wait for the Claude app to come to the front with the session the link opened, then
-    /// paste `line` into it and press Return. The clipboard is put back as it was.
-    pub fn type_line(line: &str) -> Result<(), String> {
+    /// Wait for the Claude app to come to the front with the session the link opened (`session`:
+    /// the app's own id for it, `local_…`), then paste `line` into it and press Return. The
+    /// clipboard is put back as it was.
+    pub fn type_line(line: &str, session: &str) -> Result<(), String> {
         if !trusted(false) {
             return Err("no Accessibility permission".into());
         }
@@ -378,7 +388,7 @@ mod mac {
             Some((id, p)) if id == CLAUDE && p == pid => {}
             _ => return Err("the Claude app is no longer in front".into()),
         }
-        let Some(message_box) = message_box(pid) else { return Err(NOT_IN_THE_BOX.into()) };
+        let message_box = message_box(pid, session)?;
         if !empty(&message_box) {
             return Err("the Claude app's message box holds words that were not sent".into());
         }
@@ -386,7 +396,7 @@ mod mac {
         objc2::rc::autoreleasepool(|_| {
             let saved = save();
             put_text(line);
-            let typed = press(pid, KEY_V, true).and_then(|_| arrived(pid, before)).and_then(|_| press(pid, KEY_RETURN, false));
+            let typed = press(pid, session, KEY_V, true).and_then(|_| arrived(pid, session, before)).and_then(|_| press(pid, session, KEY_RETURN, false));
             std::thread::sleep(Duration::from_millis(400));
             restore(&saved);
             typed
@@ -397,25 +407,24 @@ mod mac {
     mod tests {
         use super::*;
 
-        fn classes(list: &[&str]) -> Vec<String> {
-            list.iter().map(|c| c.to_string()).collect()
-        }
-
         #[test]
-        fn only_the_sessions_message_box_is_typed_into() {
-            let composer = classes(&["relative", "flex", "rounded-composer", "py-2"]);
-            assert!(is_message_box("AXTextArea", "Prompt", &composer));
-            // a button the user clicked last: Return would press it again
-            assert!(!is_message_box("AXButton", "Run", &composer));
-            // the terminal panel: the line would run as a command
-            assert!(!is_message_box("AXTextArea", "Terminal input", &classes(&["xterm-helper-textarea"])));
+        fn only_the_message_box_of_the_session_asked_for_is_typed_into() {
+            let (session, page) = ("local_c2f77331-a226-4d8a-8c83-29a77675bc02", "https://claude.ai/epitaxy/local_c2f77331-a226-4d8a-8c83-29a77675bc02");
+            assert_eq!(judge("AXTextArea", "Prompt", page, session), Ok(()));
+            assert_eq!(judge("AXTextArea", "Prompt", &format!("{page}?panel=diff#top"), &session.to_uppercase()), Ok(()));
+            // the window shows another session: the line would be sent to the wrong one
+            assert_eq!(judge("AXTextArea", "Prompt", "https://claude.ai/epitaxy/local_11ea3326-0000-4000-8000-000000000000", session), Err(NOT_SHOWN));
             // a page in the browser pane with a box of the same name
-            assert!(!is_message_box("AXTextArea", "Prompt", &classes(&["chat", "form"])));
-            // another box inside the composer, and a session's name being changed
-            assert!(!is_message_box("AXComboBox", "", &composer));
-            assert!(!is_message_box("AXTextField", "Prompt", &composer));
-            // an app that says nothing about its window
-            assert!(!is_message_box("", "", &[]));
+            assert_eq!(judge("AXTextArea", "Prompt", "https://example.com/chat", session), Err(NOT_SHOWN));
+            // a button the user clicked last (Return would press it again), the terminal panel
+            // (the line would run as a command), the session's name being changed
+            assert_eq!(judge("AXButton", "Run", page, session), Err(NOT_IN_THE_BOX));
+            assert_eq!(judge("AXTextArea", "Terminal input", page, session), Err(NOT_IN_THE_BOX));
+            assert_eq!(judge("AXTextField", "Prompt", page, session), Err(NOT_IN_THE_BOX));
+            // an app that says nothing about its window, and a session whose id is not known
+            assert_eq!(judge("", "", "", session), Err(NOT_SHOWN));
+            assert_eq!(judge("AXTextArea", "Prompt", "https://claude.ai/epitaxy/", ""), Err(NOT_SHOWN));
+            assert_eq!(judge("AXTextArea", "Prompt", page, "local_"), Err(NOT_SHOWN));
         }
 
         /// Reads only: what the running Claude app says has the keyboard now. Run by hand.
@@ -424,8 +433,10 @@ mod mac {
         fn what_the_claude_app_says_has_the_keyboard() {
             let rows = String::from_utf8(std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().unwrap().stdout).unwrap();
             let pid: i32 = rows.lines().find(|r| r.trim_end().ends_with("Claude.app/Contents/MacOS/Claude")).and_then(|r| r.split_whitespace().next()).and_then(|p| p.parse().ok()).expect("the Claude app is running");
-            let found = message_box(pid);
-            eprintln!("message box has the keyboard: {}, holds {:?} characters, empty: {:?}", found.is_some(), found.as_ref().and_then(held), found.as_ref().map(empty));
+            let page = app_element(pid).and_then(|app| attribute(app.as_CFTypeRef(), "AXFocusedUIElement")).map(|f| page(&f)).unwrap_or_default();
+            let showing = page.rsplit('/').next().unwrap_or_default().to_string();
+            eprintln!("the session the window shows ({:?}): {:?}", showing.get(..14), message_box(pid, &showing).map(|b| (held(&b), empty(&b))));
+            eprintln!("another session: {:?}", message_box(pid, "local_00000000-0000-4000-8000-000000000000").map(|_| ()));
         }
     }
 }
@@ -442,13 +453,14 @@ pub fn trusted(ask: bool) -> bool {
     }
 }
 
-/// Type `line` into the Claude app once it is in front with the session just opened.
-pub fn type_line(line: &str) -> Result<(), String> {
+/// Type `line` into the Claude app once it is in front with the session just opened
+/// (`session`: the Claude app's own id for it, `local_…`).
+pub fn type_line(line: &str, session: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    return mac::type_line(line);
+    return mac::type_line(line, session);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = line;
+        let _ = (line, session);
         Err("only on macOS".into())
     }
 }
