@@ -144,15 +144,53 @@ pub fn find_live(session_id: &str) -> Option<LiveInbox> {
     live_records().into_iter().find(|r| r.session_id == want)
 }
 
-/// The live record for a process id, if that process is a Claude Code session.
-pub fn session_for_pid(pid: i32) -> Option<LiveInbox> {
-    live_records().into_iter().find(|r| r.pid == pid)
+/// The Claude Code session a command, a hook or an MCP server runs under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calling {
+    pub session_id: String,
+    /// The Claude Code process.
+    pub pid: i32,
+    pub cwd: Option<String>,
+    pub desktop: bool,
+    pub name: Option<String>,
 }
 
+/// What Claude Code's record for a running process says, inbox or not: a session that runs
+/// unattended (a scheduled task's run) may have no inbox, and is still who it is (issue #58).
+fn record_of(dir: &Path, pid: i32) -> Option<Calling> {
+    let r = read_json(&dir.join(format!("{pid}.json")), 256 * 1024)?;
+    let sid = r.get("sessionId").and_then(|v| v.as_str()).filter(|s| is_uuid(s))?;
+    if r.get("pid").and_then(|v| v.as_i64()) != Some(pid as i64) || !alive(pid) {
+        return None;
+    }
+    Some(Calling {
+        session_id: sid.to_lowercase(),
+        pid,
+        cwd: r.get("cwd").and_then(|v| v.as_str()).map(str::to_string),
+        desktop: r.get("entrypoint").and_then(|v| v.as_str()).is_some_and(|s| s.starts_with("claude-desktop")),
+        name: r.get("name").and_then(|v| v.as_str()).map(str::to_string),
+    })
+}
+
+/// The session Claude Code names to every process it starts (`CLAUDE_CODE_SESSION_ID`), taken
+/// only with a Claude Code process among the parents (`claude`, the nearest one).
+fn named_by_env(id: Option<&str>, claude: Option<i32>, entrypoint: Option<&str>, cwd: Option<String>) -> Option<Calling> {
+    let id = id.map(str::trim).filter(|i| is_uuid(i))?;
+    Some(Calling { session_id: id.to_lowercase(), pid: claude?, cwd, desktop: entrypoint.is_some_and(|e| e.starts_with("claude-desktop")), name: None })
+}
+
+/// Whether a program (its path, as `ps` gives it) is Claude Code itself.
+fn is_claude_code(program: &str) -> bool {
+    Path::new(program.trim()).file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "claude" || n.eq_ignore_ascii_case("claude.exe"))
+}
+
+/// A process's parent, and its program's path where the platform says it cheaply.
 #[cfg(unix)]
-fn parent_of(pid: i32) -> Option<i32> {
-    let out = std::process::Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+fn parent_and_program(pid: i32) -> Option<(i32, String)> {
+    let out = std::process::Command::new("ps").args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout);
+    let (parent, program) = line.trim().split_once(char::is_whitespace)?;
+    Some((parent.trim().parse().ok()?, program.trim().to_string()))
 }
 
 #[cfg(windows)]
@@ -162,6 +200,11 @@ fn parent_of(pid: i32) -> Option<i32> {
         .output()
         .ok()?;
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(windows)]
+fn parent_and_program(pid: i32) -> Option<(i32, String)> {
+    Some((parent_of(pid)?, String::new()))
 }
 
 fn my_parent() -> Option<i32> {
@@ -176,19 +219,29 @@ fn my_parent() -> Option<i32> {
 }
 
 /// The Claude Code session this process was started by (an MCP server or a hook is its
-/// child, sometimes through a shell): walk up the parents until one has a live record.
-pub fn caller_session() -> Option<LiveInbox> {
+/// child, sometimes through a shell): the first parent Claude Code keeps a record for, with an
+/// inbox or without. Where no parent has one, the session Claude Code named to this process,
+/// if a Claude Code process is among the parents (`named_by_env`); a session with a record is
+/// always the one its record says.
+pub fn caller_session() -> Option<Calling> {
+    let dir = claude_home().join("sessions");
     let mut pid = my_parent()?;
-    for _ in 0..6 {
+    let mut claude: Option<i32> = None;
+    for _ in 0..8 {
         if pid <= 1 {
-            return None;
+            break;
         }
-        if let Some(r) = session_for_pid(pid) {
+        if let Some(r) = record_of(&dir, pid) {
             return Some(r);
         }
-        pid = parent_of(pid)?;
+        let Some((parent, program)) = parent_and_program(pid) else { break };
+        if claude.is_none() && is_claude_code(&program) {
+            claude = Some(pid);
+        }
+        pid = parent;
     }
-    None
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    named_by_env(env("CLAUDE_CODE_SESSION_ID").as_deref(), claude, env("CLAUDE_CODE_ENTRYPOINT").as_deref(), env("CLAUDE_PROJECT_DIR"))
 }
 
 /// Is the session's process alive at all (with or without an inbox)?
@@ -779,6 +832,48 @@ mod tests {
         let next = r#"{"type":"user","uuid":"u2","parentUuid":"a1","message":{"content":"and another thing"}}"#;
         let late = r#"{"type":"assistant","uuid":"a3","parentUuid":"u2","message":{"stop_reason":"end_turn"}}"#;
         assert_eq!(state(&[&user, working, next, late]), Receipt::Started);
+    }
+
+    #[test]
+    fn a_session_without_an_inbox_is_still_recognized() {
+        let dir = std::env::temp_dir().join(format!("dispatch-records-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let me = std::process::id() as i32;
+        let id = "42929D07-E293-4AEC-8927-2F82342DA663";
+        // an unattended run: no messagingSocketPath
+        fs::write(dir.join(format!("{me}.json")), format!(r#"{{"pid":{me},"sessionId":"{id}","cwd":"/tmp/p","entrypoint":"claude-desktop","name":"daily check"}}"#)).unwrap();
+        let c = record_of(&dir, me).unwrap();
+        assert_eq!(c.session_id, id.to_lowercase());
+        assert_eq!((c.pid, c.cwd.as_deref(), c.desktop, c.name.as_deref()), (me, Some("/tmp/p"), true, Some("daily check")));
+        // a record that names another process, or no session, says nothing
+        let other = me + 1;
+        fs::write(dir.join(format!("{other}.json")), format!(r#"{{"pid":{me},"sessionId":"{id}"}}"#)).unwrap();
+        assert!(record_of(&dir, other).is_none());
+        fs::write(dir.join(format!("{me}.json")), format!(r#"{{"pid":{me},"sessionId":"not-a-session"}}"#)).unwrap();
+        assert!(record_of(&dir, me).is_none());
+        // nor does one for a process that has ended
+        let gone = i32::MAX;
+        fs::write(dir.join(format!("{gone}.json")), format!(r#"{{"pid":{gone},"sessionId":"{id}"}}"#)).unwrap();
+        assert!(record_of(&dir, gone).is_none());
+        assert!(record_of(&dir.join("missing"), me).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_session_claude_code_names_counts_only_under_claude_code() {
+        let id = "42929D07-E293-4AEC-8927-2F82342DA663";
+        let c = named_by_env(Some(id), Some(4242), Some("claude-desktop"), Some("/tmp/p".into())).unwrap();
+        assert_eq!((c.session_id.as_str(), c.pid, c.desktop, c.cwd.as_deref(), c.name), (id.to_lowercase().as_str(), 4242, true, Some("/tmp/p"), None));
+        assert!(!named_by_env(Some(id), Some(1), Some("cli"), None).unwrap().desktop);
+        assert_eq!(named_by_env(Some(id), None, Some("claude-desktop"), None), None, "no Claude Code among the parents");
+        assert_eq!(named_by_env(Some("cli"), Some(4242), None, None), None);
+        assert_eq!(named_by_env(None, Some(4242), None, None), None);
+        assert!(is_claude_code("/Users/me/Library/Application Support/Claude/claude-code/2.1.335/claude"));
+        assert!(is_claude_code("claude"));
+        assert!(!is_claude_code("/Applications/Claude.app/Contents/MacOS/Claude"), "the desktop app is not Claude Code");
+        assert!(!is_claude_code("/usr/local/bin/node"));
+        assert!(!is_claude_code("/tmp/claude-helper"));
+        assert!(!is_claude_code(""));
     }
 
     #[test]

@@ -89,7 +89,7 @@ pub fn caller() -> Option<Caller> {
         return Some(codex_caller(&id));
     }
     if let Some(i) = claude::caller_session() {
-        let name = i.name.clone().unwrap_or_else(|| short_id(&i.session_id));
+        let name = i.name.clone().or_else(|| discover::lookup(&i.session_id).map(|s| s.display_name())).unwrap_or_else(|| short_id(&i.session_id));
         return Some(Caller { id: i.session_id.to_lowercase(), name, harness: crate::model::Harness::Claude, cwd: i.cwd.clone(), desktop: i.desktop });
     }
     if let Some(c) = std::env::var("CODEX_THREAD_ID").ok().filter(|i| is_uuid(i)).map(|id| codex_caller(&id.to_lowercase())) {
