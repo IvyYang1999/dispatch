@@ -116,6 +116,20 @@ struct BackgroundRun {
 /// The longest the app runs a Codex thread in the background for one round of messages.
 const BACKGROUND_MAX: Duration = Duration::from_secs(60 * 60);
 
+/// The Codex app has started: a thread still run in the background would be locked against
+/// the user there. Every run not stopping already is told to stop (it interrupts its turn and
+/// lets go of its thread within a second); their threads' names, to say so.
+fn give_way(running: &std::collections::HashMap<String, BackgroundRun>) -> Vec<String> {
+    let mut names = vec![];
+    for b in running.values() {
+        if !b.stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            names.push(b.name.clone());
+        }
+    }
+    names.sort();
+    names
+}
+
 const WAIT_WINDOW: &str = "waiting";
 /// Nobody typed or clicked for this long: a window that comes up now cannot catch a keystroke.
 const QUIET_SECS: u64 = 3;
@@ -1958,6 +1972,21 @@ fn start_wake_watcher(app: AppHandle) {
                 if let Ok(mut c) = app.state::<Waits>().current.lock() {
                     *c = ids.clone();
                 }
+                // the Codex app was started while a thread runs in the background: the run gives
+                // way at once, so the user finds no thread locked there. What it did is in the
+                // thread; anything still waiting for it is opened in the app, like any other
+                let busy = app.state::<Waits>().running.lock().map(|r| !r.is_empty()).unwrap_or(false);
+                if busy && dispatch_core::codex::desktop_running() {
+                    let names = app.state::<Waits>().running.lock().map(|r| give_way(&r)).unwrap_or_default();
+                    if !names.is_empty() {
+                        if settings::notify_enabled() {
+                            for name in &names {
+                                banner::show(&app, &t("wake.gave_way_title").replace("{name}", name), t("wake.gave_way"), None);
+                            }
+                        }
+                        let _ = app.emit("wait:changed", ());
+                    }
+                }
                 // a Codex thread nobody has open: with the Codex app running it is opened there,
                 // further down, where the user sees it and can type in it. Only when the Codex app
                 // is not running is it run in the background, no window: nobody is locked out then,
@@ -2341,4 +2370,26 @@ pub fn run() {
             show_main(app);
         }
     });
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::{give_way, BackgroundRun};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_background_run_gives_way_to_the_codex_app_and_says_so_once() {
+        let run = |name: &str, stopping: bool| BackgroundRun { name: name.to_string(), since: String::new(), stop: Arc::new(AtomicBool::new(stopping)) };
+        let mut running = HashMap::new();
+        running.insert("t1".to_string(), run("Builder", false));
+        // one the user is taking back already: it is stopping, and nothing more is said about it
+        running.insert("t2".to_string(), run("Auditor", true));
+        running.insert("t3".to_string(), run("Archivist", false));
+        assert_eq!(give_way(&running), vec!["Archivist".to_string(), "Builder".to_string()]);
+        assert!(running.values().all(|b| b.stop.load(Ordering::Relaxed)), "every run is told to stop");
+        assert!(give_way(&running).is_empty(), "told once, not every few seconds");
+        assert!(give_way(&HashMap::new()).is_empty());
+    }
 }
