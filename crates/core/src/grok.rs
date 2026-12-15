@@ -98,7 +98,7 @@ fn started_by_app() -> bool {
 }
 
 /// `ps -o ppid=,comm=`: the parent's id, then the program's path (which may hold spaces).
-fn ps_line(line: &str) -> Option<(i32, String)> {
+pub(crate) fn ps_line(line: &str) -> Option<(i32, String)> {
     let line = line.trim();
     let (parent, program) = line.split_once(char::is_whitespace)?;
     Some((parent.trim().parse().ok()?, program.trim().to_string()))

@@ -109,6 +109,112 @@ pub fn caller() -> Option<Caller> {
     })
 }
 
+/// What the session apps set on the commands they run, by which `caller` tells who runs one.
+const MARKERS: [&str; 5] = ["CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "CURSOR_CONVERSATION_ID"];
+
+/// Why this process was not recognized as a session, for the log of a copy it sends under a
+/// name it gave itself, or under none (`cli`, `mcp`): which of the markers the session apps set
+/// on the commands they run are here, and the programs it was started by. Without this nobody
+/// can tell afterwards which condition was missing (issue #54: a Grok bot recognized in one
+/// turn and not in the next). Only the ids those markers carry and the programs' names: no
+/// arguments, no other variables.
+pub fn unrecognized_note() -> String {
+    let markers: Vec<(&str, String)> = MARKERS.iter().filter_map(|m| std::env::var(m).ok().map(|v| (*m, v))).collect();
+    unrecognized_text(&markers, &parent_programs())
+}
+
+fn unrecognized_text(markers: &[(&str, String)], parents: &[String]) -> String {
+    let markers: Vec<String> = markers
+        .iter()
+        .map(|(name, value)| {
+            let v = value.trim();
+            if is_uuid(v) {
+                format!("{name}={}", short_id(&v.to_lowercase()))
+            } else if v.is_empty() {
+                format!("{name} empty")
+            } else {
+                format!("{name} set, not an id")
+            }
+        })
+        .collect();
+    let markers = if markers.is_empty() { "no session marker".to_string() } else { markers.join(", ") };
+    let names: Vec<&str> = parents.iter().map(|p| p.trim().rsplit('/').next().unwrap_or("").trim_start_matches('-')).filter(|n| !n.is_empty()).collect();
+    let parents = if names.is_empty() { "unknown".to_string() } else { names.join(" < ") };
+    format!("{markers}; parents: {parents}")
+}
+
+/// The programs this process was started by, nearest first, as far as launchd.
+#[cfg(unix)]
+fn parent_programs() -> Vec<String> {
+    let mut out = vec![];
+    let mut pid = std::os::unix::process::parent_id() as i32;
+    for _ in 0..16 {
+        if pid <= 0 {
+            break;
+        }
+        let Ok(o) = std::process::Command::new("ps").args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output() else { break };
+        let Some((parent, program)) = crate::grok::ps_line(&String::from_utf8_lossy(&o.stdout)) else { break };
+        out.push(program);
+        if pid == 1 {
+            break;
+        }
+        pid = parent;
+    }
+    out
+}
+
+#[cfg(not(unix))]
+fn parent_programs() -> Vec<String> {
+    vec![]
+}
+
+/// Note on a copy just sent why its sender was not recognized (`unrecognized_note`), when it
+/// was not: a name the sender gave itself, or none.
+pub fn note_unrecognized(store: &Store, letter_id: &str, from: &str, why: &mut Option<String>) {
+    if send::recognized_sender(from) || from == NOTICE_FROM {
+        return;
+    }
+    let why = why.get_or_insert_with(unrecognized_note);
+    let _ = store.append_run(letter_id, "sender", "unrecognized", why);
+}
+
+#[cfg(test)]
+mod unrecognized_tests {
+    use super::*;
+
+    /// Issue #54 again: a Grok bot recognized in one turn and not in the next, and nothing to
+    /// tell which condition was missing. The copy's log now says which markers were there and
+    /// what started the command, by name only.
+    #[test]
+    fn an_unrecognized_sender_leaves_its_markers_and_parents_in_the_log() {
+        let parents = ["-zsh", "/bin/zsh", "/Applications/Grok Bot.app/Contents/Frameworks/Grok Bot Helper.app/Contents/MacOS/Grok Bot Helper", "/sbin/launchd"].map(String::from);
+        let bot = ("CURSOR_CONVERSATION_ID", "2F159DF7-50AE-4B1E-8665-DD8FD3B1B548".to_string());
+        assert_eq!(unrecognized_text(&[bot.clone()], &parents), "CURSOR_CONVERSATION_ID=2f159df7; parents: zsh < zsh < Grok Bot Helper < launchd");
+        let odd = [("CODEX_THREAD_ID", " ".to_string()), ("CLAUDE_SESSION_ID", "not an id --x".to_string())];
+        assert_eq!(unrecognized_text(&odd, &[]), "CODEX_THREAD_ID empty, CLAUDE_SESSION_ID set, not an id; parents: unknown");
+        // what a value that is not an id holds is never written down
+        assert!(!unrecognized_text(&odd, &[]).contains("--x"));
+        assert_eq!(unrecognized_text(&[], &["/sbin/launchd".to_string()]), "no session marker; parents: launchd");
+
+        let dir = std::env::temp_dir().join(format!("dispatch-unrecognized-{}", uuid::Uuid::new_v4()));
+        let store = Store::at(dir.clone());
+        let mut why = None;
+        let (a, b, c, d) = ("a1".to_string(), "b2".to_string(), "c3".to_string(), "d4".to_string());
+        note_unrecognized(&store, &a, "polymarket助手", &mut why);
+        note_unrecognized(&store, &b, "polymarket助手", &mut why);
+        let noted = |id: &str| store.runs(id).iter().filter(|r| r.action == "sender" && r.result == "unrecognized").map(|r| r.detail.clone()).collect::<Vec<_>>();
+        assert_eq!(noted(&a).len(), 1);
+        assert_eq!(noted(&a), noted(&b), "worked out once for every copy of one send");
+        assert!(noted(&a)[0].contains("; parents: "), "{:?}", noted(&a));
+        // a session, the app and Dispatch's own notices are recognized: nothing is noted
+        note_unrecognized(&store, &c, "2f159df7-50ae-4b1e-8665-dd8fd3b1b548", &mut why);
+        note_unrecognized(&store, &d, "app", &mut why);
+        note_unrecognized(&store, &d, NOTICE_FROM, &mut why);
+        assert!(noted(&c).is_empty() && noted(&d).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A Codex thread as a sender: its address-book name, else the title Codex shows, else its id.
 fn codex_caller(id: &str) -> Caller {
     let s = discover::lookup(id);
@@ -799,9 +905,11 @@ pub fn send_many_opts(store: &Store, to: &[String], text: &str, urgency: &str, f
     let dispatch_id = send::new_id();
     let urgency = store::urgency_stored(urgency);
     let mut reports = vec![];
+    let mut why = None;
     for who in to {
         let (target, how) = send::resolve_how(who)?;
         let rep = send::send(store, send::Request { to: target.clone(), from: from_id.clone(), from_name: from_name.clone(), text: text.to_string(), urgency: urgency.to_string(), dispatch_id: Some(dispatch_id.clone()), wait: true, allow_resume, deadline, review: true, quiet: false, channel: None })?;
+        note_unrecognized(store, &rep.letter_id, &from_id, &mut why);
         let named = remember_match(who, &target, how);
         reports.push(json!({ "to": { "id": target.id, "short_id": target.short_id, "name": target.display_name(), "host": target.host, "address": target.address() }, "letter_id": rep.letter_id, "route": rep.route, "detail": rep.detail, "path": rep.path, "named": named }));
     }
