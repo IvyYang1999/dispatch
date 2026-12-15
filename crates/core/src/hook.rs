@@ -240,11 +240,12 @@ fn handed(n: usize, items: &str, word_ids: &[String]) -> String {
 pub const TYPING: &str = "typing";
 
 /// Whether Dispatch is typing this copy into its session as the next prompt, or just did: its
-/// last wake run says so, from the last minute and a half. A wake that failed, or died, leaves
-/// the copy to the hook again.
+/// last wake run says so, from the last minute and a half (`user`: the user pressed Wake;
+/// `auto`: the app did it by itself). A wake that failed, or died, leaves the copy to the hook
+/// again.
 fn being_typed(runs: &[crate::store::Run]) -> bool {
     let Some(r) = runs.iter().rev().find(|r| r.action == "wake") else { return false };
-    let typing = r.result == TYPING || (r.result == "typed" && r.detail == "user");
+    let typing = r.result == TYPING || (r.result == "typed" && matches!(r.detail.as_str(), "user" | "auto"));
     let recent = chrono::DateTime::parse_from_rfc3339(&r.at).map(|at| chrono::Local::now().signed_duration_since(at) < chrono::Duration::seconds(90)).unwrap_or(false);
     typing && recent
 }
@@ -384,6 +385,11 @@ mod tests {
         s.append_run(&c.id, "wake", TYPING, "user").unwrap();
         s.append_run(&c.id, "wake", "typed", "failed: the screen is locked").unwrap();
         assert!(event("SessionStart", "").text.contains("third body"));
+        // what the app put in by itself is in that turn just the same
+        let d = mk("fourth body");
+        s.append_run(&d.id, "wake", TYPING, "auto").unwrap();
+        s.append_run(&d.id, "wake", "typed", "auto").unwrap();
+        assert!(!event("SessionStart", "").text.contains("fourth body"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
